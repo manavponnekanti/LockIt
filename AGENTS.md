@@ -40,7 +40,7 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
 - **24:**
   - Removed the Notes test and the masked password-field check. Typing has already worked by the time recovery starts, and Apple shows the password field only after **Next**.
   - The connect and forget steps name both **LockIt Keyboard** and the Mac’s computer name.
-- **25 (unreleased):**
+- **25:**
   - The passcode route is a radio group: “Keep the current iCloud recovery, or skip recovery” or “Add a new iCloud recovery account”.
   - The current-passcode field sits inside the steps, after step 2. `steps(from:)` continues numbering around it.
   - Settings paths stay on one line (`lineLimit(1)`, `minimumScaleFactor(0.8)`).
