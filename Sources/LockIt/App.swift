@@ -321,7 +321,7 @@ extension PartnerWindow {
             page("Set a temporary passcode") {
                 path("Settings", "Screen Time", "Lock Screen Time Settings")
                 steps("Enter **1234** twice.",
-                      "If asked for an Apple Account, tap **Cancel**.")
+                      "If asked for a recovery Apple Account, swipe down to dismiss it.")
                 secondary("Skip this if the device already has a passcode.")
             } leading: {
                 EmptyView()
@@ -500,8 +500,8 @@ extension PartnerWindow {
         case .openPrompt:
             page("Open the passcode prompt") {
                 Picker("Route", selection: $setup.passcodeRoute) {
-                    Text("Keep the current iCloud recovery, or skip recovery").tag(Setup.PasscodeRoute.change)
-                    Text("Add a new iCloud recovery account").tag(Setup.PasscodeRoute.recovery)
+                    Text("Keep the current iCloud recovery, or skip it").tag(Setup.PasscodeRoute.change)
+                    Text("Link your partner’s iCloud (hardest to bypass)").tag(Setup.PasscodeRoute.recovery)
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
@@ -539,8 +539,14 @@ extension PartnerWindow {
             let repeatable = setup.pinFilled || host.step == .verifyPIN
             page("Enter the new PIN") {
                 Text("Look away from the device while LockIt types.")
-                steps("Choose **Fill PIN**.",
-                      "When asked to re-enter it, choose **Repeat PIN**.")
+                if setup.passcodeRoute == .change {
+                    steps("Choose **Fill PIN**.",
+                          "When asked to re-enter it, choose **Repeat PIN**.",
+                          "If asked for a recovery Apple Account, swipe down to dismiss it.")
+                } else {
+                    steps("Choose **Fill PIN**.",
+                          "When asked to re-enter it, choose **Repeat PIN**.")
+                }
                 actions {
                     Button("Fill PIN") { runAsync(setup.fillPIN) }
                     Button("Repeat PIN") { runAsync(setup.repeatPIN) }
@@ -777,7 +783,8 @@ extension PartnerWindow {
                 if setup.isLocal {
                     Text("Use a sample account and password to test the encrypted reply.")
                 } else {
-                    Text("Your partner’s Mac will type this into Apple’s recovery form. Continue only if you trust that Mac.")
+                    Text("Your partner’s Mac will type these into the Screen Time recovery screen on their iPhone or iPad. Your account then becomes the way to reset that passcode if the PIN is ever lost.")
+                    secondary("This doesn’t sign their device into your account or share your data. Your details are encrypted for their Mac, typed once, then deleted.")
                     TextField("Apple Account email or phone", text: $setup.account)
                         .textFieldStyle(.roundedBorder)
                     SecureField("Apple Account password", text: $setup.password)

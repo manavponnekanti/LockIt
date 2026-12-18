@@ -45,6 +45,10 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
   - The current-passcode field sits inside the steps, after step 2. `steps(from:)` continues numbering around it.
   - Settings paths stay on one line (`lineLimit(1)`, `minimumScaleFactor(0.8)`).
   - The route now carries through: **PIN Accepted** on the keep/skip route finishes setup directly, and only the add-recovery route shows the recovery offer. The route is in memory only, so after a relaunch at `offerEnrollment` the offer still appears, with **Skip Recovery**.
+- **26 (unreleased):**
+  - Route labels: “Keep the current iCloud recovery, or skip it” and “Link your partner’s iCloud (hardest to bypass)”.
+  - On the keep/skip route, and when setting the temporary passcode, the steps tell the user to swipe down to dismiss Apple’s recovery-account prompt. Apple shows it whenever no recovery account is set.
+  - The partner’s Apple Account page explains what linking does, and that the details are encrypted, typed once, then deleted.
 
 ## Source map
 

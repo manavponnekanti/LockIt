@@ -32,7 +32,7 @@ Choose **Set Up an iPhone or iPad** and follow the pages. Each one shows exactly
 1. **Prepare the device.** Turn off Share Across Devices. Set a temporary Screen Time passcode such as 1234. Add your app limits with **Block at End of Limit** turned on.
 2. **Invite your partner.** Share the invitation. When their reply arrives, open it, then share the encrypted PIN. Wait for their receipt.
 3. **Connect.** On the device, go to **Settings › Bluetooth** and tap **LockIt Keyboard**. It may appear as your Mac’s name instead. While the Mac is connected, the device’s on-screen keyboard is hidden, so LockIt has buttons to type for you.
-4. **Set the PIN.** Open the passcode prompt on the device, then choose **Fill PIN** and **Repeat PIN**. Look away while it types.
+4. **Set the PIN.** Open the passcode prompt on the device, then choose **Fill PIN** and **Repeat PIN**. Look away while it types. If you’re not linking recovery and Apple asks for a recovery account, swipe down to dismiss it.
 5. **Finish.** In **Settings › Bluetooth**, forget this Mac to get your on-screen keyboard back.
 
 ## Hold a PIN for someone
@@ -47,7 +47,7 @@ Only accept invitations from someone you know, sent in a conversation you trust.
 
 When a Screen Time passcode is set for the first time, Apple offers to link an Apple Account so the passcode can be reset if it’s forgotten. LockIt can link your partner’s account. Then only they can reset it.
 
-To use this, choose **Add Recovery** on the passcode page. Your partner enters their Apple Account details on their own Mac, and LockIt types them into the device without showing you the password.
+This is the hardest setup to get around. To use it, choose **Link your partner’s iCloud** on the passcode page. Your partner enters their Apple Account details on their own Mac, and LockIt types them into the device without showing you the password.
 
 If you link recovery and later need a new passcode, don’t turn the passcode off. Change it to something simple like 1234, then run LockIt again. That keeps the recovery link in place.
 
