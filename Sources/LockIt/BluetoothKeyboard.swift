@@ -18,7 +18,7 @@ final class BluetoothKeyboard: NSObject, @preconcurrency CBPeripheralManagerDele
 
         var errorDescription: String? {
             switch self {
-            case .notConnected: "Connect your device to \(BluetoothKeyboard.advertisedName) in Settings › Bluetooth first."
+            case .notConnected: "Connect your device to this Mac in Settings › Bluetooth first."
             case .multiple: "More than one device is connected. Disconnect the other one in its Settings › Bluetooth."
             case .disconnected: "The keyboard disconnected before typing finished. Clear any partial entry and try again."
             case .unsupportedText: "LockIt can type text made of printable ASCII characters only. You can finish without recovery and get the PIN from your partner."

@@ -31,7 +31,7 @@ Choose **Set Up an iPhone or iPad** and follow the pages. Each one shows exactly
 
 1. **Prepare the device.** Turn off Share Across Devices. Set a temporary Screen Time passcode such as 1234. Add your app limits with **Block at End of Limit** turned on.
 2. **Invite your partner.** Share the invitation. When their reply arrives, open it, then share the encrypted PIN. Wait for their receipt.
-3. **Connect.** On the device, go to **Settings › Bluetooth** and tap **LockIt Keyboard**. While the Mac is connected, the device’s on-screen keyboard is hidden, so LockIt has buttons to type for you.
+3. **Connect.** On the device, go to **Settings › Bluetooth** and tap **LockIt Keyboard**. It may appear as your Mac’s name instead. While the Mac is connected, the device’s on-screen keyboard is hidden, so LockIt has buttons to type for you.
 4. **Set the PIN.** Open the passcode prompt on the device, then choose **Fill PIN** and **Repeat PIN**. Look away while it types.
 5. **Finish.** In **Settings › Bluetooth**, forget this Mac to get your on-screen keyboard back.
 

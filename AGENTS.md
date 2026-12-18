@@ -16,7 +16,7 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
 - **19:** one Bluetooth keyboard transport for iPhone and iPad replaced Mirroring, Universal Control, the Karabiner client (`LockItKeyboard`), and the admin prompt. The setup flow moved to one step per page with explicit Settings paths, and the home screen got a single **Set Up an iPhone or iPad** entry.
 - **20:**
   - The Developer Mode toggle appears only with Option held when opening the LockIt menu. The implementation was replaced in build 23.
-  - Test in Notes is limited to Developer Mode and local tests.
+  - Test in Notes was limited to Developer Mode and local tests. Build 24 removed it.
   - Bluetooth access is requested at launch, with backups in **Request Bluetooth Access…**, the home-screen link, and the status line.
   - The completion page has a forget-this-Mac reminder.
   - A passcode-change tip appears when `HostSetup.recoveryLinked` is true.
@@ -37,6 +37,9 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
     - `DeveloperMenuReveal` installs itself as a proxy `NSMenuDelegate` on the app menu when `NSMenu.didBeginTrackingNotification` fires. It forwards to SwiftUI’s delegate, then sets `isHidden` in `menuNeedsUpdate` and `menuWillOpen`.
     - It reads Option from both `NSEvent.modifierFlags` and the opening event. Synthetic Option-clicks from automation tools don’t carry Option, so check this by hand.
   - README.md is now a user guide. Build and release details live only here.
+- **24:**
+  - Removed the Notes test and the masked password-field check. Typing has already worked by the time recovery starts, and Apple shows the password field only after **Next**.
+  - The connect and forget steps name both **LockIt Keyboard** and the Mac’s computer name.
 
 ## Source map
 
@@ -61,7 +64,7 @@ The **setup Mac** is next to the iPhone or iPad. The **partner Mac** holds the P
 
 `Packet` uses CryptoKit HPKE with X25519, HKDF-SHA256, and ChaCha20-Poly1305. Packet version, session UUID, and packet kind are bound to the encryption context. The recipient’s key opens its copy of the PIN. The setup Mac temporarily has the key to its distinct installation copy. Keep import checks bound to the current session and state, including the 16 KiB attachment limit and rejection of internal packet kinds as top-level imports.
 
-**Optional first-time recovery** follows PIN confirmation. The setup Mac first types sample text so the user can verify that the password field is masked. **Clear Field** then removes the sample. It generates a separate one-time recovery key and sends an authenticated `enrollmentRequest` valid for 24 hours. The partner sends an authenticated `enrollmentReply` containing the account address and a password packet sealed to the one-time key. The setup Mac types the account address with **Fill Email**. It decrypts the password only for **Fill Password**. The user submits Apple’s form and confirms the outcome. The password packet is held in memory after import, so following a relaunch the reply can be reopened while the request is still valid. After a successful fill the app clears the reply and drops the one-time key. Finishing without recovery keeps the partner-held PIN as the way back in.
+**Optional first-time recovery** follows PIN confirmation. **Set Up Recovery** immediately generates a separate one-time recovery key and sends an authenticated `enrollmentRequest` valid for 24 hours. The partner sends an authenticated `enrollmentReply` containing the account address and a password packet sealed to the one-time key. The setup Mac types the account address with **Fill Email**. It decrypts the password only for **Fill Password**. The user submits Apple’s form and confirms the outcome. The password packet is held in memory after import, so following a relaunch the reply can be reopened while the request is still valid. After a successful fill the app clears the reply and drops the one-time key. Finishing without recovery keeps the partner-held PIN as the way back in.
 
 ### Persistence and upgrades
 
@@ -76,19 +79,24 @@ Page state that does not need to survive a relaunch is held in memory in `Setup`
 
 - **Prepare** (`Setup.Prep`, before `createHost`). The pages cover Share Across Devices, a temporary passcode, App Limits, and the device name.
 - **Exchange** (`invitation`, `awaitingReceipt`). Share or pass attachments as before. The Share button sits inline on host pages.
-- **Enter PIN** (`pinReady`/`verifyPIN`, `Setup.Entry`). The pages are Connect (pairing status and the Notes test), Open Prompt, and Enter. Open Prompt offers two routes: **Change Passcode**, or **Add Recovery**, which turns the passcode off and then uses Lock Screen Time Settings. Each route lists its own steps. **Type It** types the current passcode digits that the user enters on the Mac. **Fill PIN** sets `pinFilled`. **Repeat PIN** persists `verifyPIN`, which enables **PIN Accepted**. After a relaunch the flow resumes on the Connect page.
+- **Enter PIN** (`pinReady`/`verifyPIN`, `Setup.Entry`). The pages are Connect (pairing status), Open Prompt, and Enter. Open Prompt offers two routes: **Change Passcode**, or **Add Recovery**, which turns the passcode off and then uses Lock Screen Time Settings. Each route lists its own steps. **Type It** types the current passcode digits that the user enters on the Mac. **Fill PIN** sets `pinFilled`. **Repeat PIN** persists `verifyPIN`, which enables **PIN Accepted**. After a relaunch the flow resumes on the Connect page.
 - **Completion.** `finishWithRecovery()` from **Apple Accepted Recovery** sets `recoveryLinked`. It is decoded with `decodeIfPresent`, so older archives load. When set, the completion page shows the change-don’t-remove passcode tip.
-- **Recovery** (`checkEnrollmentField` → `awaitingEnrollmentReply` → `confirmEnrollment`). The steps are Type Test Text with Clear Field, then sharing the request, then Fill Email and Fill Password with Clear Field.
+- **Recovery** (`offerEnrollment` → `awaitingEnrollmentReply` → `confirmEnrollment`).
+  - The steps are sharing the request, then Fill Email, Next, and Fill Password. **Clear Field** is available throughout.
+  - Apple’s recovery screen shows only the account field first; the password field appears after **Next**. That is why there is no masked-field test.
+  - Archived `checkEnrollmentField` steps from builds 22–23 decode as `offerEnrollment`.
 
 ## Device input
 
-The setup Mac acts as a Bluetooth Low Energy keyboard (HID over GATT) named **LockIt Keyboard**. The user pairs it under **Settings › Bluetooth**. The same path serves iPhone and iPad. `requestAccess()` creates a non-advertising manager when authorization is undetermined. It opens Privacy › Bluetooth when access is denied, because macOS prompts only once. `start()` is the only path that publishes services.
+The setup Mac acts as a Bluetooth Low Energy keyboard (HID over GATT).
+- It advertises as **LockIt Keyboard**. Once connected, iOS shows the Mac’s own computer name, because macOS doesn’t let apps change the name a device reads after connecting. The UI therefore names both (`BluetoothKeyboard.advertisedName` and `macName`).
+- The user pairs it under **Settings › Bluetooth**. The same path serves iPhone and iPad. `requestAccess()` creates a non-advertising manager when authorization is undetermined. It opens Privacy › Bluetooth when access is denied, because macOS prompts only once. `start()` is the only path that publishes services.
 
 - `BluetoothKeyboard.start()` runs when a host page with a typing step appears (`pinReady` through `confirmEnrollment`). `stop()` runs from `finishSetup`, `endHost`, and when a local test exits. It removes the services, which disconnects the device.
 - It publishes the HID, Device Information, and Battery services with full SIG UUIDs. HID attributes are encrypted. It handles report and boot protocols, sends an initial all-keys-up report on subscribe, and sends explicit key-down and key-up reports. When CoreBluetooth’s send queue is full, it waits and retries. This is the field-tested prototype code.
 - A self-managed `advertisingRequested` flag deduplicates advertising requests, fixing the prototype’s “Advertising has already started” error. Advertising stops when a device subscribes and restarts when the last device leaves.
 - Typing requires exactly one subscribed device. The central is captured when a send starts. Each report checks that this central is still the only subscriber, and the send aborts with `Issue.disconnected` on loss or change. `.multiple` blocks typing until the extra device disconnects.
-- `Setup.typeOnDevice` counts down for two seconds, then types. Text must be printable ASCII. The key table assumes a U.S. layout. Digits use the top row, which was field-tested. Punctuation may differ on other hardware layouts, so the Notes test is the check. **Clear Field** sends ⌘A, then 40 backspaces, because the on-screen keyboard is hidden while the Mac is connected.
+- `Setup.typeOnDevice` counts down for two seconds, then types. Text must be printable ASCII. The key table assumes a U.S. layout. Digits use the top row, which was field-tested. Punctuation may differ on other hardware layouts. The account address is visible when filled, so the user can check it. **Clear Field** sends ⌘A, then 40 backspaces, because the on-screen keyboard is hidden while the Mac is connected.
 - Secrets reach only HID reports. LockIt keeps them out of logs, files, process arguments, and the pasteboard. The prototype’s `result.txt` logging was dropped. The device shows dots for PIN and password fields, and the UI asks the user to look away during PIN entry.
 - Bonded devices reconnect automatically when LockIt advertises again. The completion page suggests **Forget This Device** to restore the on-screen keyboard.
 
@@ -156,5 +164,4 @@ Rules that must hold:
 ### Manual checks
 
 - **Practice Without a Device** runs both exchange roles, every setup page, Held PINs, and sample recovery on one Mac. It simulates typing. To reach it, hold Option while opening the LockIt menu, turn on **Developer Mode**, then choose **Test Locally…**. Developer Mode stays on after that.
-- **Test in Notes** (Connect page, Developer Mode or local tests only) types `LockIt7!` into a blank note on the paired device.
 - **Test With My iPhone** and **Test With My iPad** type on a real device and set an actual PIN, which is held under **Test PINs**. Use a disposable setup. Clear any recovery sample without submitting it. Retrieve the test PIN before removing the temporary passcode or deleting its saved record.

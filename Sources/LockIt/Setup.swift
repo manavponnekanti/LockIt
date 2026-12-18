@@ -4,7 +4,7 @@ import ScreenTimeExchange
 
 enum Step: String, Codable {
     case invitation, awaitingReceipt, pinReady, verifyPIN, complete
-    case offerEnrollment, checkEnrollmentField, awaitingEnrollmentReply, confirmEnrollment
+    case offerEnrollment, awaitingEnrollmentReply, confirmEnrollment
 
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -12,6 +12,8 @@ enum Step: String, Codable {
         switch value {
         // These steps were only reached after the user confirmed PIN entry.
         case "recoveryCheck", "recoveryRequest", "verifyRecovery": self = .complete
+        // Builds 22–23 checked the password field before creating the request; that step is gone.
+        case "checkEnrollmentField": self = .offerEnrollment
         default:
             guard let step = Self(rawValue: value) else {
                 throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown setup step")
@@ -99,7 +101,6 @@ final class Setup {
     private(set) var busy = false
     private(set) var displayedPIN: String?
     private(set) var displayedID: UUID?
-    private(set) var enrollmentFieldTested = false
     private(set) var enrollmentAccountFilled = false
     private(set) var pinFilled = false
     var prep = Prep.shareAcrossDevices
@@ -463,15 +464,6 @@ final class Setup {
         catch { notice = ""; throw error }
     }
 
-    func testConnection() async throws {
-        try await withBusy {
-            try await typeOnDevice(Self.connectionSample)
-            notice = mode == .practice ? "Typing simulated." : "Check that \(Self.connectionSample) appeared in Notes."
-        }
-    }
-
-    static let connectionSample = "LockIt7!"
-
     /// Types the device's current Screen Time passcode, which the user enters on this Mac.
     func typeCurrentPasscode() async throws {
         let digits = currentPasscode.trimmingCharacters(in: .whitespaces)
@@ -538,29 +530,23 @@ final class Setup {
               [.offerEnrollment, .awaitingEnrollmentReply, .confirmEnrollment].contains(host.step) else {
             throw ExchangeError.unexpected
         }
-        host.step = .checkEnrollmentField
-        host.packet = nil
-        host.enrollmentExpires = nil
-        enrollmentFieldTested = false
+        dropSecret(keyName(host.id, "enrollment"))
         enrollmentAccountFilled = false
         receivedEnrollment = nil
+        go(.host)
+        let key = ExchangeKey()
+        let expires = Date.now.addingTimeInterval(24 * 60 * 60)
+        let request = EnrollmentRequest(publicKey: key.publicKey.rawRepresentation, expires: expires)
+        let hostKey = try exchangeKey(keyName(host.id, "host"))
+        let packet = try Packet.seal(request, as: .enrollmentRequest, session: host.id, to: host.partnerKey!,
+                                     authenticatedBy: hostKey)
+        try storeSecret(key.rawRepresentation, as: keyName(host.id, "enrollment"))
+        host.step = .awaitingEnrollmentReply
+        host.enrollmentExpires = expires
+        host.packet = packet
         saved.host = host
         try persist()
-        dropSecret(keyName(host.id, "enrollment"))
-        go(.host)
-    }
-
-    static let fieldSample = "LockIt-Test"
-
-    func testEnrollmentField() async throws {
-        guard let host = saved.host, host.step == .checkEnrollmentField else { throw ExchangeError.unexpected }
-        enrollmentFieldTested = false
-        try await withBusy {
-            try await typeOnDevice(Self.fieldSample)
-            enrollmentFieldTested = true
-            notice = mode == .practice ? "Masked-field check simulated." :
-                "Check that the sample appeared as dots, then choose Clear Field."
-        }
+        try prepare(packet, "Recovery setup request")
     }
 
     /// Selects and deletes the focused field's contents, since the device's own keyboard is hidden.
@@ -571,26 +557,6 @@ final class Setup {
             try await keyboard.clearField(maximumLength: 40)
             notice = "Field cleared. Check that it’s empty."
         }
-    }
-
-    func makeEnrollmentRequest() throws {
-        guard var host = saved.host, host.step == .checkEnrollmentField, enrollmentFieldTested,
-              let partnerKey = host.partnerKey else { throw ExchangeError.unexpected }
-        let key = ExchangeKey()
-        let expires = Date.now.addingTimeInterval(24 * 60 * 60)
-        let request = EnrollmentRequest(publicKey: key.publicKey.rawRepresentation, expires: expires)
-        let hostKey = try exchangeKey(keyName(host.id, "host"))
-        let packet = try Packet.seal(request, as: .enrollmentRequest, session: host.id, to: partnerKey,
-                                     authenticatedBy: hostKey)
-        try storeSecret(key.rawRepresentation, as: keyName(host.id, "enrollment"))
-        host.step = .awaitingEnrollmentReply
-        host.enrollmentExpires = expires
-        host.packet = packet
-        saved.host = host
-        enrollmentFieldTested = false
-        notice = ""
-        try persist()
-        try prepare(packet, "Recovery setup request")
     }
 
     private func receiveEnrollmentRequest(_ packet: Packet) throws {
@@ -664,7 +630,7 @@ final class Setup {
 
     private func finishSetup(recoveryLinked: Bool) throws {
         guard var host = saved.host,
-              [.offerEnrollment, .checkEnrollmentField, .awaitingEnrollmentReply, .confirmEnrollment].contains(host.step) else {
+              [.offerEnrollment, .awaitingEnrollmentReply, .confirmEnrollment].contains(host.step) else {
             throw ExchangeError.unexpected
         }
         guard !recoveryLinked || host.step == .confirmEnrollment else { throw ExchangeError.unexpected }

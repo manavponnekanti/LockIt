@@ -303,7 +303,7 @@ extension PartnerWindow {
     }
 
     private static let typingSteps: Set<Step> = [
-        .pinReady, .verifyPIN, .offerEnrollment, .checkEnrollmentField, .awaitingEnrollmentReply, .confirmEnrollment,
+        .pinReady, .verifyPIN, .offerEnrollment, .awaitingEnrollmentReply, .confirmEnrollment,
     ]
 
     @ViewBuilder private var prepStep: some View {
@@ -406,30 +406,12 @@ extension PartnerWindow {
                         .buttonStyle(.borderedProminent)
                 }
             }
-        case .checkEnrollmentField:
-            page("Check the password field") {
-                steps("On Apple’s recovery screen, tap the empty **Password** field.",
-                      "Choose **Type Test Text** and check that it shows as dots.",
-                      "Choose **Clear Field**.")
-                actions {
-                    Button("Type Test Text") { runAsync(setup.testEnrollmentField) }
-                    Button("Clear Field") { runAsync(setup.clearField) }
-                }
-                keyboardStatus
-            } leading: {
-                skipRecoveryButton
-            } trailing: {
-                Button("Continue") { run(setup.makeEnrollmentRequest) }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!setup.enrollmentFieldTested)
-            }
         case .awaitingEnrollmentReply:
             if let account = setup.enrollmentAccount {
                 page("Fill the recovery details") {
                     LabeledContent("Account") { Text(account).textSelection(.enabled) }
                     steps("Tap the **Apple Account** field, then choose **Fill Email**.",
-                          "Tap the **Password** field, then choose **Fill Password**.")
+                          "Tap **Next**. When the password field appears, choose **Fill Password**.")
                     actions {
                         Button("Fill Email") { runAsync(setup.enterEnrollmentAccount) }
                         Button("Fill Password") { runAsync(setup.enterEnrollmentPassword) }
@@ -506,14 +488,9 @@ extension PartnerWindow {
         case .connect:
             page("Connect as a keyboard") {
                 path("Settings", "Bluetooth")
-                steps("Under **Other Devices**, tap **\(BluetoothKeyboard.advertisedName)**.",
+                steps("Under **Other Devices**, tap **\(BluetoothKeyboard.advertisedName)** or **\(BluetoothKeyboard.macName)**.",
                       "Tap **Pair** if asked.")
                 keyboardStatus
-                if setup.isLocal || setup.developerModeEnabled {
-                    actions {
-                        Button("Type \(Setup.connectionSample) in Notes") { runAsync(setup.testConnection) }
-                    }
-                }
             } leading: {
                 endSetupButton
             } trailing: {
@@ -528,7 +505,7 @@ extension PartnerWindow {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: .infinity)
+                .fixedSize()
                 path("Settings", "Screen Time", "Change Screen Time Passcode")
                 switch setup.passcodeRoute {
                 case .change:
