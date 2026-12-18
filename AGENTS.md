@@ -2,24 +2,32 @@
 
 ## Release baseline
 
-- The current release is on [GitHub Releases](https://github.com/manavponnekanti/LockIt/releases). Build 22 is the first with Sparkle updates. The app is version 1.0, with bundle ID `com.local.lockit` and a macOS 15 deployment target. `Info.plist` defines the app version, the `.lockit` document association (`com.local.lockit.exchange`), and `NSBluetoothAlwaysUsageDescription`.
-- The deliverable is [LockIt.dmg](dist/LockIt.dmg). It contains the ad-hoc-signed universal app (arm64 and x86_64) and an Applications shortcut.
-- Build 19 replaces both earlier input paths with one Bluetooth keyboard transport for iPhone and iPad. iPhone Mirroring, Universal Control, the Karabiner client (`LockItKeyboard`), and the administrator prompt are gone. The setup flow now shows one step per page, each with an explicit Settings path. The home screen has a single **Set Up an iPhone or iPad** entry.
-- Build 20 changes:
-  - The Developer Mode toggle appears only when the LockIt menu is opened with Option held. `OptionKey` watches `flagsChanged`.
-  - Test in Notes is limited to Developer Mode and local tests.
-  - Bluetooth permission is requested at launch. Later requests come from **Request Bluetooth Access…**, the home-screen link, and the status line.
-  - The completion page has a forget-this-Mac reminder.
-  - A passcode-change tip appears when `HostSetup.recoveryLinked` is true.
-- Build 21 changes:
-  - The step captions and the iPhone/iPad picker are removed. Wording is device-generic, and `deviceKind` stays only for archive compatibility and the developer test modes.
-  - Every page uses `page(title, minHeight:) { body } leading: { … } trailing: { … }`. Secondary actions go bottom-left. Back and the primary action go bottom-right. Setup pages share a 250 pt minimum height.
-  - Bluetooth permission is requested at launch whenever authorization is `.notDetermined`, not just once. Each ad-hoc rebuild resets the macOS grant.
-- Build 21 DMG SHA-256 is `ba252a80be49e1b0907a958d98d12aeec8c34508d6edcfe7e6438c413ce1c900`.
-- Build 18 shipped the Mirroring and Karabiner paths, and its DMG SHA-256 was `fc70bcd7b46ec57b5cb2c72f8a2be1f01d1ebe36e1a053260db6a89502d9396f`.
-- Source lives at github.com/manavponnekanti/LockIt. `.build/`, `.swiftpm/`, and `dist/` are ignored. Release DMGs are attached to GitHub releases.
+- **Source:** github.com/manavponnekanti/LockIt, a **public** repo whose default branch is `main`.
+- **Releases:** published on [GitHub Releases](https://github.com/manavponnekanti/LockIt/releases) and delivered to installed copies by Sparkle. The latest build is the highest `v1.0-<build>` tag. Build 22 was the first with Sparkle.
+- **Bundle:** ID `com.local.lockit`, version 1.0, macOS 15 deployment target. `Info.plist` holds the build number (`CFBundleVersion`), the `.lockit` document type (`com.local.lockit.exchange`), `NSBluetoothAlwaysUsageDescription`, and the Sparkle keys.
+- **Deliverable:** a universal (arm64 + x86_64) DMG containing the signed app and an Applications shortcut.
+- **Ignored paths:** `.build/`, `.swiftpm/`, and `dist/` are ignored. Release DMGs live only on GitHub releases.
 
 The [README](README.md) is the user guide.
+
+### Build history
+
+- **18:** shipped iPhone Mirroring and Universal Control/Karabiner input. DMG SHA-256 `fc70bcd7b46ec57b5cb2c72f8a2be1f01d1ebe36e1a053260db6a89502d9396f`.
+- **19:** one Bluetooth keyboard transport for iPhone and iPad replaced Mirroring, Universal Control, the Karabiner client (`LockItKeyboard`), and the admin prompt. The setup flow moved to one step per page with explicit Settings paths, and the home screen got a single **Set Up an iPhone or iPad** entry.
+- **20:**
+  - The Developer Mode toggle appears only with Option held when opening the LockIt menu (`OptionKey` watches `flagsChanged`).
+  - Test in Notes is limited to Developer Mode and local tests.
+  - Bluetooth access is requested at launch, with backups in **Request Bluetooth Access…**, the home-screen link, and the status line.
+  - The completion page has a forget-this-Mac reminder.
+  - A passcode-change tip appears when `HostSetup.recoveryLinked` is true.
+- **21:**
+  - Step captions and the iPhone/iPad picker were removed, and wording is device-generic. `deviceKind` remains only for archive compatibility and the developer test modes.
+  - Every page uses `page(title, minHeight:) { body } leading: { … } trailing: { … }`. Secondary actions go bottom-left; Back and the primary action go bottom-right. Setup pages share a 250 pt minimum height.
+  - Bluetooth access is requested at launch whenever authorization is `.notDetermined`.
+- **22:**
+  - Switched from ad-hoc to self-signed code signing.
+  - Added Sparkle updates and **Check for Updates…**.
+  - The repo and first GitHub release were created. Builds 18–21 can’t update themselves, so they need one manual install of build 22 or later.
 
 ## Source map
 
@@ -30,7 +38,8 @@ The [README](README.md) is the user guide.
 | [BluetoothKeyboard.swift](Sources/LockIt/BluetoothKeyboard.swift) | BLE HID-over-GATT keyboard peripheral, connection state, and U.S. layout key mapping. |
 | [Exchange.swift](Sources/ScreenTimeExchange/Exchange.swift) | Versioned packets, HPKE encryption, session and kind checks, random PIN generation, and payload validation. |
 | [Platform.swift](Sources/LockIt/Platform.swift) | Keychain and attachment I/O. |
-| [build-app.sh](build-app.sh), [Info.plist](Info.plist), [Assets](Assets/) | Build and disk image, bundle identity and permissions, app icon, and App Limits reference image. |
+| [build-app.sh](build-app.sh), [Info.plist](Info.plist), [Assets](Assets/) | Universal build, signing, Sparkle bundling, and disk image; bundle identity, permissions, and Sparkle keys; app icon and App Limits reference image. |
+| [release.sh](release.sh), [Package.swift](Package.swift) | GitHub release and Sparkle feed publishing; Sparkle dependency pin and rpath. |
 
 ## Exchange and state
 
@@ -90,23 +99,53 @@ Comparable projects: [Darwin BT Remote](https://github.com/jqssun/darwin-bt-remo
 ## Build, signing, and updates
 
 ```sh
-./build-app.sh                 # universal build → dist/LockIt.dmg
-./release.sh "Release notes"   # bump build, build, sign, tag, publish to GitHub Releases
+./build-app.sh                 # universal build → dist/LockIt.dmg (add --native for a local-only build)
+./release.sh "Release notes"   # bump build, build, sign, commit, tag, push, publish
 ```
 
-- **Code signing.** The app is signed with **LockIt Self-Signed**, a self-signed code-signing certificate valid until 2125 that lives in the maintainer’s login keychain. Its designated requirement pins the certificate hash, so Bluetooth permission, Keychain ACLs, and Sparkle’s code-signature check survive updates. Back up that identity (Keychain Access › export as .p12). Losing it means the next build looks like a different app. There is no notarization, so first installs need **Open Anyway**.
-- **No hardened runtime.** Library validation would reject Sparkle because it is signed without a Team ID. `build-app.sh` signs Sparkle inside-out: the XPC services, Autoupdate, Updater.app, the framework, then the app.
-- **Sparkle 2.11.0.** It comes in as a SwiftPM binary target. The framework is copied into `Contents/Frameworks`, and the rpath is set in `Package.swift`.
-  - `Info.plist` carries `SUFeedURL`, `SUPublicEDKey`, and `SUEnableAutomaticChecks`. The feed is `https://github.com/manavponnekanti/LockIt/releases/latest/download/appcast.xml`.
-  - The EdDSA private key is stored in the login keychain under account `LockIt`. Export it with `generate_keys --account LockIt -x <file>` and keep it offline. Anyone holding it can push updates to every installed copy.
-- **Releases.** Each GitHub release `v<version>-<build>` holds three assets:
-  - a versioned DMG, which the appcast enclosure points to;
+- **Code signing.** `build-app.sh` signs with **LockIt Self-Signed**, a self-signed code-signing certificate in the maintainer’s login keychain, valid until 2125. Set `LOCKIT_SIGN_IDENTITY` to override it, or `-` for ad-hoc signing in local experiments only.
+  - The designated requirement pins the certificate hash, so Bluetooth permission, Keychain ACLs on held PINs, and Sparkle’s code-signature check carry across updates.
+  - `security find-identity -p codesigning` reports it as `CSSMERR_TP_NOT_TRUSTED`. That is expected, and codesign still works.
+  - There is no notarization, so first installs need **Open Anyway** in Privacy & Security.
+- **No hardened runtime.** Library validation would reject Sparkle because it is signed without a Team ID. `build-app.sh` signs inside-out: the XPC services, Autoupdate, Updater.app, the framework, then the app. Don’t switch to `--deep`, and don’t add `-o runtime`.
+- **Sparkle 2.11.0.** It is a SwiftPM binary target pinned with `exact:` in `Package.swift`, which also sets the `@executable_path/../Frameworks` rpath. The framework is copied into `Contents/Frameworks`. The tools are in `.build/native-<arch>/artifacts/sparkle/Sparkle/bin/`.
+  - `Info.plist` carries `SUFeedURL`, `SUPublicEDKey`, and `SUEnableAutomaticChecks`. The feed is `https://github.com/manavponnekanti/LockIt/releases/latest/download/appcast.xml`. Sparkle checks daily and compares `CFBundleVersion`.
+  - The EdDSA private key is in the login keychain under account `LockIt`. `generate_appcast --account LockIt` reads it there.
+- **Release assets.** Each release `v<version>-<build>` holds three assets:
+  - `LockIt-<version>-<build>.dmg`, which the appcast enclosure points to;
   - `appcast.xml`, which lists only that build;
-  - `LockIt.dmg`, a stable first-install link via `releases/latest/download/LockIt.dmg`.
-- **Bootstrap.** Builds 18–21 had no updater, so installed copies need one manual install of build 22 or later.
+  - `LockIt.dmg`, the stable first-install link `releases/latest/download/LockIt.dmg`.
+
+### Release workflow for agents
+
+Publishing pushes code to every installed copy, and some of those copies hold other people’s PINs. **Run `release.sh` only when the user explicitly asks for a release in this conversation.** Confirm the release notes with them first. Committing and pushing ordinary changes also needs the user’s request.
+
+1. **Prepare.** Make the change. Keep `CFBundleVersion` as it is, because `release.sh` bumps it. Run `swift build`, then `./build-app.sh --native`, and check the change in the staged app at `.build/lockit-disk-image/LockIt.app`. For UI or flow changes, run the Practice walkthrough (see Manual checks).
+2. **Update docs.** Add a line to Build history above, and update README.md if user-facing behaviour changed.
+3. **Commit.** `release.sh` refuses to run with a dirty tree. End commit messages with the attribution line from the session’s instructions.
+4. **Release.** Run `./release.sh "Short user-facing notes"`. The notes appear in Sparkle’s update window. The script:
+   1. bumps the build;
+   2. runs the universal `build-app.sh`;
+   3. stages the DMG, writes and EdDSA-signs `appcast.xml`;
+   4. commits `Info.plist`, then tags and pushes;
+   5. runs `gh release create … --latest`.
+5. **Verify.**
+   - The feed should name the new build: `curl -sL https://github.com/manavponnekanti/LockIt/releases/latest/download/appcast.xml | grep sparkle:version`.
+   - The stable DMG link should return HTTP 200.
+   - To confirm delivery, open an older installed copy and choose **Check for Updates…**.
+6. **Recover from a failed release.** If the script fails after tagging or publishing:
+   - Fix forward with a new release. Don’t reuse a build number: Sparkle and macOS both key on it.
+   - If a bad build is already live, publish a higher build right away. Don’t delete releases, because installed copies may be mid-update.
+
+Rules that must hold:
+- **Never change** the bundle ID, the signing identity, or `SUPublicEDKey`. Never point `SUFeedURL` elsewhere. Each change breaks updates or settings for every installed copy, and the bundle ID also detaches the UserDefaults archive.
+- **Never commit** private keys, `.p12` files, exported EdDSA keys, or DMGs. Never print or log them.
+- **Missing signing material:** if the `LockIt Self-Signed` identity or the `LockIt` EdDSA key is missing from the keychain, stop and tell the user. Don’t create replacements: installed copies would reject or mistrust the new build. The user keeps offline backups of both, and restoring them is their job.
+- **No Developer ID:** the user chose not to pay for one. Don’t add notarization or hardened-runtime steps unless they ask.
+- **Repo visibility:** the repo must stay public. Sparkle and first-time installs fetch release assets without authentication.
 
 ### Manual checks
 
-- **Practice Without a Device** (**LockIt → Developer Mode → Test Locally…**) runs both exchange roles, every setup page, Held PINs, and sample recovery on one Mac. It simulates typing.
+- **Practice Without a Device** runs both exchange roles, every setup page, Held PINs, and sample recovery on one Mac. It simulates typing. To reach it, hold Option while opening the LockIt menu, turn on **Developer Mode**, then choose **Test Locally…**. Developer Mode stays on after that.
 - **Test in Notes** (Connect page, Developer Mode or local tests only) types `LockIt7!` into a blank note on the paired device.
 - **Test With My iPhone** and **Test With My iPad** type on a real device and set an actual PIN, which is held under **Test PINs**. Use a disposable setup. Clear any recovery sample without submitting it. Retrieve the test PIN before removing the temporary passcode or deleting its saved record.
