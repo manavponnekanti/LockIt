@@ -390,7 +390,8 @@ extension PartnerWindow {
             entryStep(host)
         case .offerEnrollment:
             page("Set up recovery?") {
-                Text("If the device shows Apple’s passcode recovery screen, your partner can link their Apple Account to it.")
+                Text("If the device shows Apple’s passcode recovery screen, your partner can link their iCloud account to it.")
+                secondary("Without a recovery account, the lock can be bypassed with the device’s own iCloud account.")
                 if host.partnerKey == nil {
                     secondary("Open your partner’s original acceptance to continue.")
                 }
@@ -412,10 +413,12 @@ extension PartnerWindow {
                     LabeledContent("Account") { Text(account).textSelection(.enabled) }
                     steps("Tap the **Apple Account** field, then choose **Fill Email**.",
                           "Tap **Next**. When the password field appears, choose **Fill Password**.")
-                    actions {
-                        Button("Fill Email") { runAsync(setup.enterEnrollmentAccount) }
-                        Button("Fill Password") { runAsync(setup.enterEnrollmentPassword) }
-                        Button("Clear Field") { runAsync(setup.clearField) }
+                    whileRequestActive {
+                        actions {
+                            Button("Fill Email") { runAsync(setup.enterEnrollmentAccount) }
+                            Button("Fill Password") { runAsync(setup.enterEnrollmentPassword) }
+                            Button("Clear Field") { runAsync(setup.clearField) }
+                        }
                     }
                     keyboardStatus
                 } leading: {
@@ -428,7 +431,7 @@ extension PartnerWindow {
                 page("Send the recovery request") {
                     Text(setup.isLocal ? "Pass the request to the partner side." :
                          "Share the request with your partner, then open their reply. Keep Apple’s recovery screen open.")
-                    shareOrOpen("Show Recovery Request")
+                    whileRequestActive { shareOrOpen("Show Recovery Request") }
                 } leading: {
                     restartRecoveryButton
                     skipRecoveryButton
@@ -505,6 +508,9 @@ extension PartnerWindow {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
+                if setup.passcodeRoute == .change {
+                    secondary("Without a recovery account, the lock can be bypassed with the device’s own iCloud account.")
+                }
                 path("Settings", "Screen Time", "Change Screen Time Passcode")
                 VStack(alignment: .leading, spacing: 7) {
                     steps(from: 1, setup.passcodeRoute == .change ?
@@ -719,8 +725,25 @@ extension PartnerWindow {
             .foregroundStyle(.secondary)
     }
 
+    /// Shows the recovery request's expiry and its actions, or, once expired, a way to send another.
+    private func whileRequestActive<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            if setup.enrollmentActive(at: context.date), let expiry = setup.enrollmentExpiry {
+                VStack(alignment: .leading, spacing: 12) {
+                    secondary("Request expires at \(expiry.formatted(date: .omitted, time: .shortened)).")
+                    content()
+                }
+            } else {
+                HStack(spacing: 10) {
+                    statusLine("Request expired.", color: .orange)
+                    Button("Send New Request") { run(setup.startEnrollment) }
+                }
+            }
+        }
+    }
+
     private var restartRecoveryButton: some View {
-        Button("Restart") { run(setup.startEnrollment) }
+        Button("New Request") { run(setup.startEnrollment) }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
     }
@@ -778,16 +801,26 @@ extension PartnerWindow {
     }
 
     private var enrollment: some View {
-        page("Link your Apple Account", minHeight: 0) {
+        page("Link your iCloud account", minHeight: 0) {
             if setup.share == nil {
+                Text("Your partner’s Mac will type these into the Screen Time recovery screen on their iPhone or iPad. If they follow the steps, they won’t see your password, but they could easily cheat to get it.")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("It’s highly recommended to:")
+                    Text("• use a new iCloud account linked to nothing valuable,")
+                    Text("• only do this with someone you’d trust with the password, or")
+                    Text("• skip recovery by not replying. Without it, they can bypass the lock with their own iCloud account.")
+                }
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                if let expiry = setup.partnerRequestExpiry {
+                    secondary("This request expires at \(expiry.formatted(date: .omitted, time: .shortened)).")
+                }
                 if setup.isLocal {
-                    Text("Use a sample account and password to test the encrypted reply.")
+                    secondary("Practice uses a sample account and password.")
                 } else {
-                    Text("Your partner’s Mac will type these into the Screen Time recovery screen on their iPhone or iPad. Your account then becomes the way to reset that passcode if the PIN is ever lost.")
-                    secondary("This doesn’t sign their device into your account or share your data. Your details are encrypted for their Mac, typed once, then deleted.")
-                    TextField("Apple Account email or phone", text: $setup.account)
+                    TextField("iCloud email or phone", text: $setup.account)
                         .textFieldStyle(.roundedBorder)
-                    SecureField("Apple Account password", text: $setup.password)
+                    SecureField("iCloud password", text: $setup.password)
                         .textFieldStyle(.roundedBorder)
                 }
             } else {

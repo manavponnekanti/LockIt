@@ -43,17 +43,23 @@ Choose **Set Up an iPhone or iPad** and follow the pages. Each one shows exactly
 
 Only accept invitations from someone you know, sent in a conversation you trust.
 
-## Optional: Apple Account recovery
+## Optional: iCloud recovery
 
-When a Screen Time passcode is set for the first time, Apple offers to link an Apple Account so the passcode can be reset if it’s forgotten. LockIt can link your partner’s account. Then only they can reset it.
+When a Screen Time passcode is set for the first time, Apple offers to link an iCloud account so the passcode can be reset if it’s forgotten. Without one, the lock can be bypassed with the device’s own iCloud account. LockIt can link your partner’s account instead, which is the hardest setup to get around.
 
-This is the hardest setup to get around. To use it, choose **Link your partner’s iCloud** on the passcode page. Your partner enters their Apple Account details on their own Mac, and LockIt types them into the device without showing you the password.
+To use it, choose **Link your partner’s iCloud** on the passcode page and send the request. Your partner has five minutes to enter their iCloud details on their own Mac. If the request expires, send a new one. LockIt then types the details into the device.
+
+If you follow the steps you won’t see your partner’s password, but you could easily cheat to get it. So your partner should either:
+
+- use a new iCloud account linked to nothing valuable,
+- only do this if they’d trust you with the password, or
+- skip recovery.
 
 If you link recovery and later need a new passcode, don’t turn the passcode off. Change it to something simple like 1234, then run LockIt again. That keeps the recovery link in place.
 
 ## Privacy
 
-- Attachments are encrypted end to end. Invitations expire after 48 hours.
+- Attachments are encrypted end to end. Invitations expire after 48 hours, and recovery requests after five minutes.
 - The PIN is stored only in your partner’s Keychain. Your Mac deletes its copy once the device accepts it.
 - LockIt has no server. Its only network use is checking GitHub for updates.
 

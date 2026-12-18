@@ -48,7 +48,10 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
 - **26 (unreleased):**
   - Route labels: “Keep the current iCloud recovery, or skip it” and “Link your partner’s iCloud (hardest to bypass)”.
   - On the keep/skip route, and when setting the temporary passcode, the steps tell the user to swipe down to dismiss Apple’s recovery-account prompt. Apple shows it whenever no recovery account is set.
-  - The partner’s Apple Account page explains what linking does, and that the details are encrypted, typed once, then deleted.
+  - The recovery key is memory only, and requests last five minutes. Expiry shows live, with **Send New Request**.
+  - The partner’s page warns that the setup side could easily cheat to see the password. It recommends a new iCloud account linked to nothing valuable, only doing this with someone they’d trust with the password, or skipping recovery. It also shows the request’s expiry.
+  - The keep/skip route and the recovery offer note that without a recovery account the lock can be bypassed with the device’s own iCloud account.
+  - App-specific passwords were considered and rejected. Apple accepts them only in third-party apps for iCloud mail, contacts and calendars, not on its own recovery screen.
 
 ## Source map
 
@@ -73,7 +76,7 @@ The **setup Mac** is next to the iPhone or iPad. The **partner Mac** holds the P
 
 `Packet` uses CryptoKit HPKE with X25519, HKDF-SHA256, and ChaCha20-Poly1305. Packet version, session UUID, and packet kind are bound to the encryption context. The recipient’s key opens its copy of the PIN. The setup Mac temporarily has the key to its distinct installation copy. Keep import checks bound to the current session and state, including the 16 KiB attachment limit and rejection of internal packet kinds as top-level imports.
 
-**Optional first-time recovery** follows PIN confirmation. **Set Up Recovery** immediately generates a separate one-time recovery key and sends an authenticated `enrollmentRequest` valid for 24 hours. The partner sends an authenticated `enrollmentReply` containing the account address and a password packet sealed to the one-time key. The setup Mac types the account address with **Fill Email**. It decrypts the password only for **Fill Password**. The user submits Apple’s form and confirms the outcome. The password packet is held in memory after import, so following a relaunch the reply can be reopened while the request is still valid. After a successful fill the app clears the reply and drops the one-time key. Finishing without recovery keeps the partner-held PIN as the way back in.
+**Optional first-time recovery** follows PIN confirmation. **Set Up Recovery** immediately generates a separate one-time recovery key, held only in memory, and sends an authenticated `enrollmentRequest` valid for five minutes (`Setup.enrollmentLifetime`). The partner sends an authenticated `enrollmentReply` containing the account address and a password packet sealed to the one-time key. The setup Mac types the account address with **Fill Email**. It decrypts the password only for **Fill Password**. The user submits Apple’s form and confirms the outcome. The reply is held in memory after import. Quitting LockIt loses the key, so the request then shows as expired. The recovery pages show the expiry live and offer **Send New Request**; **New Request** sits bottom-left. After a successful fill the app clears the reply and drops the key. Older builds stored the key in Keychain as `<session>.enrollment`; the remaining `dropSecret` calls for that name clean up those items. Finishing without recovery keeps the partner-held PIN as the way back in.
 
 ### Persistence and upgrades
 

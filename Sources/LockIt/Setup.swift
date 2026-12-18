@@ -116,6 +116,18 @@ final class Setup {
     var password = ""
     private var invitation: (UUID, Invitation)?
     private var enrollmentRequest: (session: UUID, request: EnrollmentRequest)?
+    /// The one-time key for the partner's recovery password. Memory only: quitting abandons the request.
+    private var enrollmentKey: ExchangeKey?
+    static let enrollmentLifetime: TimeInterval = 5 * 60
+
+    /// True while a recovery request can still accept and use a reply.
+    func enrollmentActive(at date: Date = .now) -> Bool {
+        guard enrollmentKey != nil, let expiry = saved.host?.enrollmentExpires else { return false }
+        return expiry > date
+    }
+    var enrollmentExpiry: Date? { saved.host?.enrollmentExpires }
+    /// When the partner's received request expires, for display.
+    var partnerRequestExpiry: Date? { enrollmentRequest?.request.expires }
     private var receivedEnrollment: EnrollmentReply?
     private var practiceSecrets: [String: Data] = [:]
     private let preferences: UserDefaults
@@ -353,7 +365,7 @@ final class Setup {
             let key = try exchangeKey(keyName(host.id, "host"))
             let reply = try packet.open(EnrollmentReply.self, as: .enrollmentReply, session: host.id,
                                         with: key, authenticatedBy: partnerKey)
-            let enrollmentKey = try exchangeKey(keyName(host.id, "enrollment"))
+            guard let enrollmentKey else { throw ExchangeError.expired }
             guard reply.publicKey == enrollmentKey.publicKey.rawRepresentation,
                   reply.encryptedPassword.kind == .enrollmentPassword,
                   reply.encryptedPassword.session == host.id,
@@ -532,17 +544,17 @@ final class Setup {
               [.offerEnrollment, .awaitingEnrollmentReply, .confirmEnrollment].contains(host.step) else {
             throw ExchangeError.unexpected
         }
-        dropSecret(keyName(host.id, "enrollment"))
+        dropSecret(keyName(host.id, "enrollment")) // Builds 25 and earlier kept this key in Keychain.
         enrollmentAccountFilled = false
         receivedEnrollment = nil
         go(.host)
         let key = ExchangeKey()
-        let expires = Date.now.addingTimeInterval(24 * 60 * 60)
+        let expires = Date.now.addingTimeInterval(Self.enrollmentLifetime)
         let request = EnrollmentRequest(publicKey: key.publicKey.rawRepresentation, expires: expires)
         let hostKey = try exchangeKey(keyName(host.id, "host"))
         let packet = try Packet.seal(request, as: .enrollmentRequest, session: host.id, to: host.partnerKey!,
                                      authenticatedBy: hostKey)
-        try storeSecret(key.rawRepresentation, as: keyName(host.id, "enrollment"))
+        enrollmentKey = key
         host.step = .awaitingEnrollmentReply
         host.enrollmentExpires = expires
         host.packet = packet
@@ -610,7 +622,7 @@ final class Setup {
               let reply = receivedEnrollment else { throw ExchangeError.unexpected }
         guard let expiry = host.enrollmentExpires, expiry > .now else { throw ExchangeError.expired }
         try await withBusy {
-            let key = try exchangeKey(keyName(host.id, "enrollment"))
+            guard let key = enrollmentKey else { throw ExchangeError.expired }
             let secret = try reply.encryptedPassword.open(String.self, as: .enrollmentPassword, session: host.id, with: key)
             guard EnrollmentReply.validPassword(secret) else { throw ExchangeError.invalid }
             try await typeOnDevice(secret)
@@ -622,7 +634,7 @@ final class Setup {
             saved.host = host
             notice = ""
             try persist()
-            dropSecret(keyName(host.id, "enrollment"))
+            enrollmentKey = nil
         }
     }
 
@@ -642,6 +654,7 @@ final class Setup {
         host.partnerKey = nil
         host.enrollmentExpires = nil
         receivedEnrollment = nil
+        enrollmentKey = nil
         saved.host = host
         try persist()
         dropSecret(keyName(host.id, "host"))
@@ -656,6 +669,7 @@ final class Setup {
         dropSecret(keyName(host.id, "recovery"))
         dropSecret(keyName(host.id, "enrollment"))
         receivedEnrollment = nil
+        enrollmentKey = nil
         pinFilled = false
         saved.host = nil
         try persist()
