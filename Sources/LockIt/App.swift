@@ -500,30 +500,33 @@ extension PartnerWindow {
         case .openPrompt:
             page("Open the passcode prompt") {
                 Picker("Route", selection: $setup.passcodeRoute) {
-                    Text("Change Passcode").tag(Setup.PasscodeRoute.change)
-                    Text("Add Recovery").tag(Setup.PasscodeRoute.recovery)
+                    Text("Keep the current iCloud recovery, or skip recovery").tag(Setup.PasscodeRoute.change)
+                    Text("Add a new iCloud recovery account").tag(Setup.PasscodeRoute.recovery)
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .fixedSize()
                 path("Settings", "Screen Time", "Change Screen Time Passcode")
-                switch setup.passcodeRoute {
-                case .change:
-                    steps("Choose **Change Screen Time Passcode**.",
-                          "Type the current passcode below.",
-                          "Stop at **Enter New Passcode**.")
-                case .recovery:
-                    steps("Choose **Turn Off Screen Time Passcode**.",
-                          "Type the current passcode below.",
-                          "Tap **Lock Screen Time Settings**.",
-                          "Stop at **Enter New Passcode**.")
-                }
-                HStack {
-                    SecureField("Current passcode", text: $setup.currentPasscode)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { runAsync(setup.typeCurrentPasscode) }
-                    Button("Type It") { runAsync(setup.typeCurrentPasscode) }
-                        .disabled(setup.currentPasscode.isEmpty)
+                VStack(alignment: .leading, spacing: 7) {
+                    steps(from: 1, setup.passcodeRoute == .change ?
+                          "Choose **Change Screen Time Passcode**." :
+                          "Choose **Turn Off Screen Time Passcode**.",
+                          "Enter the current passcode here, then choose **Type It**.")
+                    HStack {
+                        SecureField("Current passcode", text: $setup.currentPasscode)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { runAsync(setup.typeCurrentPasscode) }
+                        Button("Type It") { runAsync(setup.typeCurrentPasscode) }
+                            .disabled(setup.currentPasscode.isEmpty)
+                    }
+                    .padding(.leading, Self.stepIndent)
+                    .padding(.vertical, 2)
+                    switch setup.passcodeRoute {
+                    case .change:
+                        steps(from: 3, "Stop at **Enter New Passcode**.")
+                    case .recovery:
+                        steps(from: 3, "Tap **Lock Screen Time Settings**.",
+                              "Stop at **Enter New Passcode**.")
+                    }
                 }
                 keyboardStatus
             } leading: {
@@ -638,9 +641,11 @@ extension PartnerWindow {
         // Keep each item on one line so a wrap falls only between items.
         let items = raw.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }
         let text = items.dropFirst().reduce(Text(items.first ?? "").bold()) { result, item in
-            Text("\(result)\(Text("  ›  ").foregroundStyle(.tertiary))\(Text(item).bold())")
+            Text("\(result)\(Text(" › ").foregroundStyle(.tertiary))\(Text(item).bold())")
         }
         return text
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -648,14 +653,17 @@ extension PartnerWindow {
             .accessibilityLabel(raw.joined(separator: ", then "))
     }
 
-    private func steps(_ lines: String...) -> some View {
+    /// Width of a step's number column plus spacing, for aligning content under step text.
+    private static let stepIndent: CGFloat = 24
+
+    private func steps(from start: Int = 1, _ lines: String...) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(index + 1).")
+                    Text("\(start + index).")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                        .frame(width: 18, alignment: .trailing)
+                        .frame(width: Self.stepIndent - 6, alignment: .trailing)
                     Text(LocalizedStringKey(line))
                         .fixedSize(horizontal: false, vertical: true)
                 }

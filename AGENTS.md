@@ -40,6 +40,10 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
 - **24:**
   - Removed the Notes test and the masked password-field check. Typing has already worked by the time recovery starts, and Apple shows the password field only after **Next**.
   - The connect and forget steps name both **LockIt Keyboard** and the Mac’s computer name.
+- **25 (unreleased):**
+  - The passcode route is a radio group: “Keep the current iCloud recovery, or skip recovery” or “Add a new iCloud recovery account”.
+  - The current-passcode field sits inside the steps, after step 2. `steps(from:)` continues numbering around it.
+  - Settings paths stay on one line (`lineLimit(1)`, `minimumScaleFactor(0.8)`).
 
 ## Source map
 
@@ -79,7 +83,7 @@ Page state that does not need to survive a relaunch is held in memory in `Setup`
 
 - **Prepare** (`Setup.Prep`, before `createHost`). The pages cover Share Across Devices, a temporary passcode, App Limits, and the device name.
 - **Exchange** (`invitation`, `awaitingReceipt`). Share or pass attachments as before. The Share button sits inline on host pages.
-- **Enter PIN** (`pinReady`/`verifyPIN`, `Setup.Entry`). The pages are Connect (pairing status), Open Prompt, and Enter. Open Prompt offers two routes: **Change Passcode**, or **Add Recovery**, which turns the passcode off and then uses Lock Screen Time Settings. Each route lists its own steps. **Type It** types the current passcode digits that the user enters on the Mac. **Fill PIN** sets `pinFilled`. **Repeat PIN** persists `verifyPIN`, which enables **PIN Accepted**. After a relaunch the flow resumes on the Connect page.
+- **Enter PIN** (`pinReady`/`verifyPIN`, `Setup.Entry`). The pages are Connect (pairing status), Open Prompt, and Enter. Open Prompt offers two routes in a radio group: keeping or skipping iCloud recovery (**Change Screen Time Passcode**), or adding a new iCloud recovery account, which turns the passcode off and then uses Lock Screen Time Settings. Each route lists its own steps. **Type It** types the current passcode digits that the user enters on the Mac. **Fill PIN** sets `pinFilled`. **Repeat PIN** persists `verifyPIN`, which enables **PIN Accepted**. After a relaunch the flow resumes on the Connect page.
 - **Completion.** `finishWithRecovery()` from **Apple Accepted Recovery** sets `recoveryLinked`. It is decoded with `decodeIfPresent`, so older archives load. When set, the completion page shows the change-don’t-remove passcode tip.
 - **Recovery** (`offerEnrollment` → `awaitingEnrollmentReply` → `confirmEnrollment`).
   - The steps are sharing the request, then Fill Email, Next, and Fill Password. **Clear Field** is available throughout.
