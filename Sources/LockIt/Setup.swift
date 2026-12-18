@@ -142,6 +142,7 @@ final class Setup {
         self.mode = mode
         self.keyboard = keyboard
         self.preferences = preferences
+        if mode == .regular { Self.migrateLegacyDefaults(into: preferences) }
         developerModeEnabled = mode == .regular && preferences.bool(forKey: Self.developerModeKey)
         if let archiveKey, let data = preferences.data(forKey: archiveKey),
            let archive = try? JSONDecoder().decode(Archive.self, from: data) {
@@ -153,6 +154,20 @@ final class Setup {
                 try? persist()
             }
         }
+    }
+
+    /// Builds 22 and earlier used the bundle ID `com.local.lockit`, so their settings live in that
+    /// defaults domain. Copy them once; the old domain is left untouched.
+    private static func migrateLegacyDefaults(into preferences: UserDefaults) {
+        let legacyDomain = "com.local.lockit"
+        let migratedKey = "LockIt.migratedLegacyDefaults"
+        guard Bundle.main.bundleIdentifier != legacyDomain, !preferences.bool(forKey: migratedKey),
+              let legacy = UserDefaults(suiteName: legacyDomain) else { return }
+        for key in ["LockIt.setup.v1", "LockIt.iPhoneTest.v1", "LockIt.iPadTest.v1", developerModeKey]
+        where preferences.object(forKey: key) == nil {
+            if let value = legacy.object(forKey: key) { preferences.set(value, forKey: key) }
+        }
+        preferences.set(true, forKey: migratedKey)
     }
 
     private func persist() throws {

@@ -4,7 +4,7 @@
 
 - **Source:** github.com/manavponnekanti/LockIt, a **public** repo whose default branch is `main`.
 - **Releases:** published on [GitHub Releases](https://github.com/manavponnekanti/LockIt/releases) and delivered to installed copies by Sparkle. The latest build is the highest `v1.0-<build>` tag. Build 22 was the first with Sparkle.
-- **Bundle:** ID `com.local.lockit`, version 1.0, macOS 15 deployment target. `Info.plist` holds the build number (`CFBundleVersion`), the `.lockit` document type (`com.local.lockit.exchange`), `NSBluetoothAlwaysUsageDescription`, and the Sparkle keys.
+- **Bundle:** ID `net.ponnekanti.lockit`, version 1.0, macOS 15 deployment target. Builds 22 and earlier used `com.local.lockit`. `Info.plist` holds the build number (`CFBundleVersion`), the `.lockit` document type (`net.ponnekanti.lockit.exchange`), `NSBluetoothAlwaysUsageDescription`, and the Sparkle keys.
 - **Deliverable:** a universal (arm64 + x86_64) DMG containing the signed app and an Applications shortcut.
 - **Ignored paths:** `.build/`, `.swiftpm/`, and `dist/` are ignored. Release DMGs live only on GitHub releases.
 
@@ -28,6 +28,11 @@ The [README](README.md) is the user guide.
   - Switched from ad-hoc to self-signed code signing.
   - Added Sparkle updates and **Check for Updates…**.
   - The repo and first GitHub release were created. Builds 18–21 can’t update themselves, so they need one manual install of build 22 or later.
+- **23 (unreleased):**
+  - The bundle ID changed to `net.ponnekanti.lockit` and the document type to `net.ponnekanti.lockit.exchange`.
+  - On first launch, `Setup.migrateLegacyDefaults` copies `LockIt.setup.v1`, the test archives, and `LockIt.developerMode` from the `com.local.lockit` defaults domain. The old domain is never modified.
+  - macOS treats the renamed app as a new one, so expect a new Bluetooth prompt and a one-time Keychain prompt for existing items.
+  - Sparkle may not install across a bundle-ID change, so build 22 installs should be replaced by hand once.
 
 ## Source map
 
@@ -57,7 +62,7 @@ The **setup Mac** is next to the iPhone or iPad. The **partner Mac** holds the P
 ### Persistence and upgrades
 
 - `UserDefaults` holds the regular archive at `LockIt.setup.v1`. It contains one optional host setup, partner entries, state, and encrypted pending packets. The real-device tests use `LockIt.iPhoneTest.v1` and `LockIt.iPadTest.v1`. Practice keeps its state and keys in memory.
-- Keychain service `com.local.lockit` stores keys and held PINs under `<session UUID>.<role>`. Real-device test accounts have the `test.` prefix. Normal completion drops setup-side keys. Explicit removal under **Held PINs** removes the partner’s stored PIN and key.
+- Keychain service `com.local.lockit` stores keys and held PINs. It keeps the pre-rename name on purpose so existing PINs stay readable, so don’t change it. Items are filed under `<session UUID>.<role>`. Real-device test accounts have the `test.` prefix. Normal completion drops setup-side keys. Explicit removal under **Held PINs** removes the partner’s stored PIN and key.
 - Old host archives with a missing `deviceKind` default to iPhone. `deviceKind` now affects only labels. Old post-PIN recovery steps load as complete. Older Held PINs entries can recover their added date from the Keychain item’s creation date. Preserve these migrations when editing the archive types.
 - Attachment copies are written to the per-user temporary `LockIt` directory. Clean generated files separately from the settings archive and Keychain. Keep any held PIN that may still be active on a device, including real-device test PINs.
 
@@ -138,7 +143,7 @@ Publishing pushes code to every installed copy, and some of those copies hold ot
    - If a bad build is already live, publish a higher build right away. Don’t delete releases, because installed copies may be mid-update.
 
 Rules that must hold:
-- **Never change** the bundle ID, the signing identity, or `SUPublicEDKey`. Never point `SUFeedURL` elsewhere. Each change breaks updates or settings for every installed copy, and the bundle ID also detaches the UserDefaults archive.
+- **Never change** the bundle ID (`net.ponnekanti.lockit`), the Keychain service name, the signing identity, or `SUPublicEDKey`. Never point `SUFeedURL` elsewhere. Each change breaks updates or settings for every installed copy, and the bundle ID also detaches the UserDefaults archive.
 - **Never commit** private keys, `.p12` files, exported EdDSA keys, or DMGs. Never print or log them.
 - **Missing signing material:** if the `LockIt Self-Signed` identity or the `LockIt` EdDSA key is missing from the keychain, stop and tell the user. Don’t create replacements: installed copies would reject or mistrust the new build. The user keeps offline backups of both, and restoring them is their job.
 - **No Developer ID:** the user chose not to pay for one. Don’t add notarization or hardened-runtime steps unless they ask.

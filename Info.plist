@@ -15,7 +15,7 @@
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>com.local.lockit.exchange</string>
+				<string>net.ponnekanti.lockit.exchange</string>
 			</array>
 		</dict>
 	</array>
@@ -24,7 +24,7 @@
 	<key>CFBundleIconFile</key>
 	<string>AppIcon.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.local.lockit</string>
+	<string>net.ponnekanti.lockit</string>
 	<key>CFBundleName</key>
 	<string>LockIt</string>
 	<key>CFBundlePackageType</key>
@@ -55,7 +55,7 @@
 			<key>UTTypeDescription</key>
 			<string>LockIt Attachment</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.local.lockit.exchange</string>
+			<string>net.ponnekanti.lockit.exchange</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>

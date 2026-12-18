@@ -16,6 +16,7 @@ enum AppIssue: LocalizedError {
 }
 
 enum Vault {
+    /// The pre-rename bundle ID, kept so existing held PINs stay readable. Don’t change it.
     private static let service = "com.local.lockit"
 
     private static func query(_ name: String) -> [String: Any] {

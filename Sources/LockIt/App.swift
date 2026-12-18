@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import ScreenTimeExchange
 
 private extension UTType {
-    static let lockItShare = UTType(exportedAs: "com.local.lockit.exchange", conformingTo: .json)
+    static let lockItShare = UTType(exportedAs: "net.ponnekanti.lockit.exchange", conformingTo: .json)
 }
 
 @MainActor
