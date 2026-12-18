@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x2=".18" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".66" stop-color="#fefefe"/>
+      <stop offset="1" stop-color="#f7f7f8"/>
+    </linearGradient>
+    <linearGradient id="shackle" x2=".38" y2="1">
+      <stop stop-color="#3b3b3e"/>
+      <stop offset=".44" stop-color="#171719"/>
+      <stop offset="1" stop-color="#09090a"/>
+    </linearGradient>
+    <linearGradient id="body" x2=".2" y2="1">
+      <stop stop-color="#333336"/>
+      <stop offset=".14" stop-color="#252527"/>
+      <stop offset=".60" stop-color="#111113"/>
+      <stop offset="1" stop-color="#1a1a1c"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".26" y2="1">
+      <stop stop-color="#fff" stop-opacity=".30"/>
+      <stop offset=".38" stop-color="#fff" stop-opacity=".11"/>
+      <stop offset=".73" stop-color="#fff" stop-opacity=".02"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".13"/>
+    </linearGradient>
+    <filter id="tileShadow" x="-20%" y="-20%" width="140%" height="155%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <filter id="lockShadow" x="-25%" y="-25%" width="150%" height="170%">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+    <path id="plate" d="M329 92h366c84 0 134 7 174 47 40 40 49 91 49 173v366c0 82-9 133-49 173-40 40-90 49-174 49H329c-84 0-134-9-174-49-40-40-49-91-49-173V312c0-82 9-133 49-173 40-40 90-47 174-47Z"/>
+    <path id="loop" d="M363 466v-65c0-93 63-157 149-157s149 64 149 157v65h-65v-65c0-53-33-89-84-89s-84 36-84 89v65Z"/>
+    <path id="case" d="M357 432h310a52 52 0 0 1 52 52v183a52 52 0 0 1-52 52H357a52 52 0 0 1-52-52V484a52 52 0 0 1 52-52Z"/>
+  </defs>
+  <path d="M329 110h366c84 0 134 7 174 47 40 40 49 91 49 173v366c0 82-9 133-49 173-40 40-90 49-174 49H329c-84 0-134-9-174-49-40-40-49-91-49-173V330c0-82 9-133 49-173 40-40 90-47 174-47Z"
+        fill="#000" opacity=".18" filter="url(#tileShadow)"/>
+  <use href="#plate" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#plate" fill="url(#tile)" stroke="#000" stroke-opacity=".13" stroke-width="2"/>
+  <use href="#case" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#case" transform="translate(0 9)"
+       fill="#000" opacity=".16" filter="url(#lockShadow)"/>
+  <use href="#loop" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#loop" fill="url(#shackle)" stroke="#101012" stroke-width="3"/>
+  <path d="M369 432v-31c0-90 60-151 143-151 62 0 109 34 130 83"
+        fill="none" stroke="url(#edge)" stroke-width="4" stroke-linecap="round"/>
+  <use href="#case" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#case" fill="url(#body)" stroke="#0d0d0e" stroke-width="3"/>
+  <rect x="308" y="435" width="408" height="281" rx="49" fill="none" stroke="url(#edge)" stroke-width="3"/>
+  <path d="M512 535a27 27 0 0 1 13 51l5 30a7 7 0 0 1-7 8h-22a7 7 0 0 1-7-8l5-30a27 27 0 0 1 13-51Z"
+        fill="#fdfdfd" stroke="#000" stroke-opacity=".32" stroke-width="2"/>
+</svg>
