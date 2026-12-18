@@ -44,6 +44,7 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
   - The passcode route is a radio group: “Keep the current iCloud recovery, or skip recovery” or “Add a new iCloud recovery account”.
   - The current-passcode field sits inside the steps, after step 2. `steps(from:)` continues numbering around it.
   - Settings paths stay on one line (`lineLimit(1)`, `minimumScaleFactor(0.8)`).
+  - The route now carries through: **PIN Accepted** on the keep/skip route finishes setup directly, and only the add-recovery route shows the recovery offer. The route is in memory only, so after a relaunch at `offerEnrollment` the offer still appears, with **Skip Recovery**.
 
 ## Source map
 

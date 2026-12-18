@@ -523,6 +523,8 @@ final class Setup {
         pinFilled = false
         notice = ""
         try persist()
+        // Only the add-recovery route reaches Apple's recovery screen; the other route ends here.
+        if passcodeRoute == .change { try finishSetup() }
     }
 
     func startEnrollment() throws {
