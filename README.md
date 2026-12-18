@@ -1,46 +1,62 @@
 # LockIt
 
-Download the latest [LockIt.dmg](https://github.com/manavponnekanti/LockIt/releases/latest/download/LockIt.dmg). The [maintainer and agent handoff](AGENTS.md) covers the architecture, saved data, build steps, and verification history.
+LockIt locks Screen Time on your iPhone or iPad with a passcode that only someone you trust knows.
 
-Both partners use the same Mac app. Choose **Set Up an iPhone or iPad** to start, or **Open Attachment…** to help someone else. Use **Share…** to exchange the invitation, acceptance, encrypted PIN, and receipt in your existing private conversation. Your partner can use **Held PINs** to retrieve the PIN and give it to you when needed.
+You pick the app limits. LockIt sets a random four-digit Screen Time passcode that you never see, and your partner keeps it. When you need a limit lifted, you ask them.
 
-Open **LockIt.dmg** and drag **LockIt** into **Applications**. LockIt isn’t notarized by Apple, so the first launch is blocked. Open **System Settings › Privacy & Security** and click **Open Anyway**. You only need to do this once: LockIt installs later updates itself, and **LockIt → Check for Updates…** checks on demand. LockIt asks for Bluetooth access at launch until you decide. If you skipped it, choose **Allow Bluetooth…** on the home screen or **LockIt → Request Bluetooth Access…**. Bluetooth is needed only on the Mac next to the iPhone or iPad.
+## How it works
 
-## Setup
+- **Two Macs, one app.** You run LockIt on the Mac next to your iPhone or iPad. Your partner runs LockIt on their own Mac, wherever they are.
+- **No accounts or servers.** You and your partner swap small `.lockit` files in a conversation you already share, such as Messages or email. Each file is encrypted, so only the other person’s copy of LockIt can open it.
+- **You never see the PIN.** Your Mac pairs with your iPhone or iPad as a Bluetooth keyboard and types the PIN into the passcode prompt for you. The PIN appears on screen only as dots.
+- **Your partner keeps it.** The PIN is saved in their Mac’s Keychain under **Held PINs**, where they can look it up whenever you need it.
 
-LockIt walks through one page per step. Each page shows the exact Settings path.
+## What you need
 
-1. **Prepare.** Turn off **Settings › Screen Time › Share Across Devices**. If you have no Screen Time passcode, set a temporary one such as `1234` under **Lock Screen Time Settings**. Under **App Limits**, add your limits and turn on **Block at End of Limit**. (Some versions call this Time Allowances.) Then name the device.
-2. **Exchange.** Share the invitation, open your partner’s acceptance, share the encrypted PIN, then open the receipt.
-3. **Connect.** LockIt acts as a Bluetooth keyboard. On the device, open **Settings › Bluetooth** and tap **LockIt Keyboard** under Other Devices.
-4. **Open the passcode prompt.** Choose **Change Screen Time Passcode**. To add Apple Account recovery, turn the passcode off and choose **Lock Screen Time Settings** instead. While the Mac is connected, the device’s on-screen keyboard is hidden. Type the current passcode on the Mac and choose **Type It**.
-5. **Enter the PIN.** Choose **Fill PIN**. When the device asks you to re-enter the passcode, choose **Repeat PIN**. Look away while LockIt types. Confirm once the device accepts it.
+- A Mac with Bluetooth, running macOS 15 or later, next to the iPhone or iPad.
+- A partner with a Mac who also installs LockIt.
+- A private conversation you both already use.
 
-When setup is done, forget this Mac under **Settings › Bluetooth** to bring the on-screen keyboard back. It may be listed under the Mac’s name or as LockIt Keyboard.
+## Install
 
-## Optional recovery
+1. Download [LockIt.dmg](https://github.com/manavponnekanti/LockIt/releases/latest/download/LockIt.dmg), open it, and drag **LockIt** into **Applications**.
+2. The first time you open it, macOS blocks it because it isn’t from the App Store or a registered developer. Go to **System Settings › Privacy & Security** and click **Open Anyway**. You only need to do this once.
+3. Allow Bluetooth when LockIt asks. If you skipped that, choose **LockIt › Request Bluetooth Access…**.
 
-Choose **Set Up Recovery** while the device shows Apple’s first-time passcode recovery screen. Tap the empty password field, choose **Type Test Text**, check that it shows as dots, then choose **Clear Field**. Your partner encrypts a reply on their Mac. Back on the setup Mac, tap each field on the device, then choose **Fill Email** or **Fill Password**. Submit on the device, then finish in LockIt. The keyboard types printable ASCII only. **Skip Recovery** skips enrollment and keeps the partner’s saved PIN available.
+LockIt keeps itself up to date. To check now, choose **LockIt › Check for Updates…**.
 
-Once recovery is linked, don’t turn off the passcode to change it later. Change it to something simple like `1234`, then use LockIt to replace it. That way the recovery account stays linked.
+## Set up your iPhone or iPad
 
-## Test locally
+Choose **Set Up an iPhone or iPad** and follow the pages. Each one shows exactly where to go in Settings.
 
-Hold **Option** while opening the macOS **LockIt** menu to reveal **Developer Mode**. Turn it on to show **Test Locally…** and the **Test in Notes** check on the Connect page. **Practice Without a Device** passes the invitation, PIN, and receipt between both roles and simulates typing. It does not save a PIN in Keychain.
+1. **Prepare the device.** Turn off Share Across Devices. Set a temporary Screen Time passcode such as 1234. Add your app limits with **Block at End of Limit** turned on.
+2. **Invite your partner.** Share the invitation. When their reply arrives, open it, then share the encrypted PIN. Wait for their receipt.
+3. **Connect.** On the device, go to **Settings › Bluetooth** and tap **LockIt Keyboard**. While the Mac is connected, the device’s on-screen keyboard is hidden, so LockIt has buttons to type for you.
+4. **Set the PIN.** Open the passcode prompt on the device, then choose **Fill PIN** and **Repeat PIN**. Look away while it types.
+5. **Finish.** In **Settings › Bluetooth**, forget this Mac to get your on-screen keyboard back.
 
-**Test With My iPhone** or **Test With My iPad** types on a real device over Bluetooth and sets a real Screen Time PIN. **Test PINs** keeps that PIN separate from your normal setups, including after you quit. Clear the sample recovery details without submitting them. Use the saved test PIN to remove the temporary passcode when finished.
+## Hold a PIN for someone
 
-## Build and release
+1. Open the invitation they send you and choose **Accept Invitation**. Share the reply.
+2. When the encrypted PIN arrives, open it. LockIt saves it and creates a receipt. Share that back.
+3. To look up a PIN later, open **Held PINs** and choose **Reveal**.
 
-Run `./build-app.sh` on macOS with Swift 6. It produces `dist/LockIt.dmg`, a universal disk image for macOS 15 and later. Add `--native` to build only for the current Mac.
+Only accept invitations from someone you know, sent in a conversation you trust.
 
-Builds are signed with the self-signed **LockIt Self-Signed** certificate from the maintainer’s login keychain. Set `LOCKIT_SIGN_IDENTITY` to use another identity, or `-` for ad-hoc signing.
+## Optional: Apple Account recovery
 
-To publish an update, commit your changes and run `./release.sh "What changed"`. The script:
-1. bumps the build number,
-2. builds and signs the app,
-3. signs the update for Sparkle,
-4. commits and tags the release,
-5. uploads the DMG and `appcast.xml` to GitHub Releases.
+When a Screen Time passcode is set for the first time, Apple offers to link an Apple Account so the passcode can be reset if it’s forgotten. LockIt can link your partner’s account. Then only they can reset it.
 
-Installed copies pick up the update automatically.
+To use this, choose **Add Recovery** on the passcode page. Your partner enters their Apple Account details on their own Mac, and LockIt types them into the device without showing you the password.
+
+If you link recovery and later need a new passcode, don’t turn the passcode off. Change it to something simple like 1234, then run LockIt again. That keeps the recovery link in place.
+
+## Privacy
+
+- Attachments are encrypted end to end. Invitations expire after 48 hours.
+- The PIN is stored only in your partner’s Keychain. Your Mac deletes its copy once the device accepts it.
+- LockIt has no server. Its only network use is checking GitHub for updates.
+
+---
+
+Building LockIt or contributing? See [AGENTS.md](AGENTS.md).

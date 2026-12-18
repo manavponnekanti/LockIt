@@ -12,24 +12,64 @@ private final class WindowLifecycle: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-/// Tracks the Option key so the LockIt menu can reveal Developer Mode on Option-click.
+/// Shows the Developer Mode item only when the LockIt menu is opened with Option held.
+/// SwiftUI always creates the item and refreshes it as the menu opens, so a proxy delegate
+/// forwards to SwiftUI's delegate and then hides or shows the item just before the menu draws.
 @MainActor
-@Observable
-private final class OptionKey {
-    private(set) var held = false
-    @ObservationIgnored private var monitors: [Any] = []
+private final class DeveloperMenuReveal: NSObject, NSMenuDelegate {
+    static let title = "Developer Mode"
+    private weak var original: NSMenuDelegate?
+    private var observer: Any?
 
-    init() {
-        if let flags = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { [weak self] event in
-            let held = event.modifierFlags.contains(.option)
-            MainActor.assumeIsolated { self?.held = held }
-            return event
-        }) { monitors.append(flags) }
-        let resign = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
-                                                            object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.held = false }
+    override init() {
+        super.init()
+        // queue: nil delivers synchronously on the main thread, before the menu opens.
+        observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                          object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.install() }
         }
-        monitors.append(resign)
+    }
+
+    private var appMenu: NSMenu? { NSApp.mainMenu?.items.first?.submenu }
+
+    private func install() {
+        guard let menu = appMenu else { return }
+        if menu.delegate !== self {
+            original = menu.delegate
+            menu.delegate = self
+        }
+        apply(to: menu)
+    }
+
+    private func apply(to menu: NSMenu) {
+        guard menu === appMenu else { return }
+        // The click that opened the menu carries its modifiers; the live state covers keyboard navigation.
+        let flags = NSEvent.modifierFlags.union(NSApp.currentEvent?.modifierFlags ?? [])
+        let reveal = flags.contains(.option)
+        for item in menu.items where item.title == Self.title { item.isHidden = !reveal }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        original?.menuNeedsUpdate?(menu)
+        apply(to: menu)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        original?.menuWillOpen?(menu)
+        apply(to: menu)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        original?.menuDidClose?(menu)
+    }
+
+    // Forward every other delegate call to SwiftUI's delegate.
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || (original?.responds(to: selector) ?? false)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? {
+        original?.responds(to: selector) == true ? original : nil
     }
 }
 
@@ -37,12 +77,11 @@ private final class OptionKey {
 struct LockItApp: App {
     @NSApplicationDelegateAdaptor(WindowLifecycle.self) private var lifecycle
     private let setup = Setup()
-    private let optionKey = OptionKey()
+    private let developerMenu = DeveloperMenuReveal()
     private let updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     var body: some Scene {
         let developerModeEnabled = setup.developerModeEnabled
-        let showDeveloperToggle = optionKey.held
         let testActive = setup.localTest != nil
         let testBusy = setup.localTest?.busy == true
 
@@ -75,13 +114,11 @@ struct LockItApp: App {
 
                 Button("Request Bluetooth Access…") { setup.keyboard.requestAccess() }
 
-                if showDeveloperToggle {
-                    Toggle("Developer Mode", isOn: Binding(
-                        get: { setup.developerModeEnabled },
-                        set: { setup.setDeveloperMode($0) }
-                    ))
-                    .disabled(testBusy)
-                }
+                Toggle(DeveloperMenuReveal.title, isOn: Binding(
+                    get: { setup.developerModeEnabled },
+                    set: { setup.setDeveloperMode($0) }
+                ))
+                .disabled(testBusy)
 
                 if developerModeEnabled {
                     Button("Test Locally…") { setup.selectingTest = true }

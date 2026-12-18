@@ -8,14 +8,14 @@
 - **Deliverable:** a universal (arm64 + x86_64) DMG containing the signed app and an Applications shortcut.
 - **Ignored paths:** `.build/`, `.swiftpm/`, and `dist/` are ignored. Release DMGs live only on GitHub releases.
 
-The [README](README.md) is the user guide.
+The [README](README.md) is the end-user guide. Keep build, release, and developer details out of it.
 
 ### Build history
 
 - **18:** shipped iPhone Mirroring and Universal Control/Karabiner input. DMG SHA-256 `fc70bcd7b46ec57b5cb2c72f8a2be1f01d1ebe36e1a053260db6a89502d9396f`.
 - **19:** one Bluetooth keyboard transport for iPhone and iPad replaced Mirroring, Universal Control, the Karabiner client (`LockItKeyboard`), and the admin prompt. The setup flow moved to one step per page with explicit Settings paths, and the home screen got a single **Set Up an iPhone or iPad** entry.
 - **20:**
-  - The Developer Mode toggle appears only with Option held when opening the LockIt menu (`OptionKey` watches `flagsChanged`).
+  - The Developer Mode toggle appears only with Option held when opening the LockIt menu. The implementation was replaced in build 23.
   - Test in Notes is limited to Developer Mode and local tests.
   - Bluetooth access is requested at launch, with backups in **Request Bluetooth Access…**, the home-screen link, and the status line.
   - The completion page has a forget-this-Mac reminder.
@@ -33,6 +33,10 @@ The [README](README.md) is the user guide.
   - On first launch, `Setup.migrateLegacyDefaults` copies `LockIt.setup.v1`, the test archives, and `LockIt.developerMode` from the `com.local.lockit` defaults domain. The old domain is never modified.
   - macOS treats the renamed app as a new one, so expect a new Bluetooth prompt and a one-time Keychain prompt for existing items.
   - Sparkle may not install across a bundle-ID change, so build 22 installs should be replaced by hand once.
+  - Developer Mode reveal was rebuilt. SwiftUI always creates the toggle and refreshes its menu items as the menu opens, so a state-driven `if` can’t hide it in time.
+    - `DeveloperMenuReveal` installs itself as a proxy `NSMenuDelegate` on the app menu when `NSMenu.didBeginTrackingNotification` fires. It forwards to SwiftUI’s delegate, then sets `isHidden` in `menuNeedsUpdate` and `menuWillOpen`.
+    - It reads Option from both `NSEvent.modifierFlags` and the opening event. Synthetic Option-clicks from automation tools don’t carry Option, so check this by hand.
+  - README.md is now a user guide. Build and release details live only here.
 
 ## Source map
 
