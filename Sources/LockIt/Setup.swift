@@ -76,23 +76,48 @@ struct Archive: Codable {
 @MainActor
 @Observable
 final class Setup {
-    enum Page { case home, host, join, held, enrollment }
-    enum Mode { case regular, practice, iPhoneTest, iPadTest }
+    enum Page { case home, host, join, received, held, enrollment }
+    enum Mode {
+        case regular, practice, iPhoneTest, iPadTest
+        /// Types on a real device but never submits recovery details.
+        var isDeviceTest: Bool { self == .iPhoneTest || self == .iPadTest }
+    }
     /// Screen Time preparation pages shown before the invitation is created.
     enum Prep: Int, CaseIterable { case shareAcrossDevices, temporaryPasscode, appLimits, name }
     /// PIN entry pages, shown once the receipt has arrived.
     enum Entry: Int, CaseIterable { case connect, openPrompt, enter }
-    enum PasscodeRoute { case change, recovery }
+    /// Which roles this instance plays. The regular app plays both; a local test runs each side
+    /// in its own window with its own archive, so attachments travel between them as in real use.
+    enum Side { case both, setup, partner }
+
+    /// The two sides of a local test.
+    @MainActor struct LocalTest {
+        let setup: Setup
+        let partner: Setup
+        var busy: Bool { setup.busy || partner.busy }
+    }
 
     let mode: Mode
+    let side: Side
+    /// The other side of a local test.
+    private weak var counterpart: Setup?
     let keyboard: BluetoothKeyboard
     var isLocal: Bool { mode != .regular }
     private(set) var developerModeEnabled = false
     var selectingTest = false
-    var showingLimitsExample = false
-    private(set) var localTest: Setup?
+    private(set) var localTest: LocalTest?
     var page = Page.home
     var importing = false
+    /// Whether the partner has shared their reply and is waiting for the encrypted PIN.
+    var awaitingPIN = false
+    /// Whether the partner, after returning the receipt, is waiting for a recovery request.
+    var providingRecovery = false
+    /// The device whose PIN the partner just received.
+    private(set) var receivedDevice = ""
+    /// Whether a file is being dragged over this side's window.
+    var dropTargeted = false
+    /// Whether the pointer is over the prepared attachment's file tile.
+    var fileHovered = false
     var ending = false
     var removing: PartnerSetup?
     private(set) var saved = Archive()
@@ -105,7 +130,6 @@ final class Setup {
     private(set) var pinFilled = false
     var prep = Prep.shareAcrossDevices
     var entry = Entry.connect
-    var passcodeRoute = PasscodeRoute.change
     var currentPasscode = ""
     var enrollmentAccount: String? { receivedEnrollment?.account }
     var device = ""
@@ -141,7 +165,8 @@ final class Setup {
         if keyboard.authorization == .notDetermined { keyboard.requestAccess() }
     }
 
-    private var archiveKey: String? {
+    /// The combined archive: the regular app, or a device test's setup side.
+    private static func archiveKey(_ mode: Mode) -> String? {
         switch mode {
         case .regular: "LockIt.setup.v1"
         case .practice: nil
@@ -150,16 +175,43 @@ final class Setup {
         }
     }
 
-    init(mode: Mode = .regular, preferences: UserDefaults = .standard,
+    /// A device test's partner side keeps its Test PINs apart from the setup side.
+    private var archiveKey: String? {
+        guard let key = Self.archiveKey(mode) else { return nil }
+        return side == .partner ? key.replacingOccurrences(of: ".v1", with: ".partner.v1") : key
+    }
+
+    init(mode: Mode = .regular, side: Side = .both, preferences: UserDefaults = .standard,
          keyboard: BluetoothKeyboard = BluetoothKeyboard()) {
         self.mode = mode
+        self.side = side
         self.keyboard = keyboard
         self.preferences = preferences
         if mode == .regular { Self.migrateLegacyDefaults(into: preferences) }
         developerModeEnabled = mode == .regular && preferences.bool(forKey: Self.developerModeKey)
-        if let archiveKey, let data = preferences.data(forKey: archiveKey),
+        loadArchive()
+    }
+
+    private func loadArchive() {
+        guard let archiveKey else { return }
+        let combined = Self.archiveKey(mode)
+        // Before build 28 a device test kept both sides in one archive. The partner side takes over
+        // its Test PINs (they may still be active on a device); the setup side then drops its copy.
+        if side == .partner, preferences.data(forKey: archiveKey) == nil, let combined,
+           let data = preferences.data(forKey: combined),
+           let archive = try? JSONDecoder().decode(Archive.self, from: data) {
+            saved.partners = archive.partners
+            try? persist()
+            return
+        }
+        if let data = preferences.data(forKey: archiveKey),
            let archive = try? JSONDecoder().decode(Archive.self, from: data) {
             saved = archive
+            if side == .setup, !saved.partners.isEmpty, let combined,
+               preferences.data(forKey: combined.replacingOccurrences(of: ".v1", with: ".partner.v1")) != nil {
+                saved.partners = []
+                try? persist()
+            }
             if let host = saved.host, host.step == .complete {
                 dropSecret(keyName(host.id, "host"))
                 dropSecret(keyName(host.id, "recovery"))
@@ -229,22 +281,39 @@ final class Setup {
         localTest = nil
     }
 
+    /// Starts a local test as two windows, one per side, from the first setup page.
     func startTest(_ mode: Mode) throws {
         guard developerModeEnabled else { throw AppIssue.developerModeDisabled }
         guard mode != .regular, localTest == nil, !busy else { throw ExchangeError.unexpected }
-        let test = Setup(mode: mode, preferences: preferences, keyboard: keyboard)
+        // The partner side loads first so it can take over Test PINs from an older combined archive.
+        let partner = Setup(mode: mode, side: .partner, preferences: preferences, keyboard: keyboard)
+        let test = Setup(mode: mode, side: .setup, preferences: preferences, keyboard: keyboard)
+        partner.counterpart = test
+        test.counterpart = partner
         test.deviceKind = mode == .iPadTest ? .iPad : .iPhone
         test.device = "Test \(test.deviceKind.name)"
         test.beginHost()
-        if test.saved.host == nil { try test.createHost() }
-        localTest = test
+        localTest = LocalTest(setup: test, partner: partner)
         selectingTest = false
     }
 
+    /// Opens an attachment from Finder in the window for the side that handles it.
+    func openFromSystem(_ url: URL) throws {
+        let packet = try Attachments.read(url)
+        guard let test = localTest else { return try open(packet) }
+        try (Self.partnerKinds.contains(packet.kind) ? test.partner : test.setup).open(packet)
+    }
+
+    /// Attachments the partner opens; the rest are opened by the setup side.
+    private static let partnerKinds: Set<Kind> = [.invitation, .pin, .enrollmentRequest]
+
     func go(_ page: Page) {
         self.page = page
+        awaitingPIN = false
+        providingRecovery = false
         notice = ""
         share = nil
+        fileHovered = false
         displayedPIN = nil
         displayedID = nil
         if page != .enrollment {
@@ -288,12 +357,22 @@ final class Setup {
     }
 
     func open(_ url: URL) throws {
+        try open(Attachments.read(url))
+    }
+
+    func open(_ packet: Packet) throws {
         guard !busy else { return }
-        let packet = try Attachments.read(url)
-        guard !isLocal || saved.host?.id == packet.session else { throw ExchangeError.wrongSession }
+        switch (side, Self.partnerKinds.contains(packet.kind)) {
+        case (.setup, true): throw AppIssue.wrongWindow(partner: true)
+        case (.partner, false): throw AppIssue.wrongWindow(partner: false)
+        default: break
+        }
+        // A test accepts only invitations from its own setup side; other packets must match its archive.
+        if isLocal, packet.kind == .invitation,
+           (counterpart?.saved.host?.id ?? saved.host?.id) != packet.session { throw ExchangeError.wrongSession }
         switch packet.kind {
         case .invitation:
-            guard isLocal || saved.host?.id != packet.session else {
+            guard saved.host?.id != packet.session else {
                 notice = "Share this invitation with your partner. It opens on their Mac."
                 return
             }
@@ -389,12 +468,13 @@ final class Setup {
         }
         let partner = saved.partners[index]
         let key = try exchangeKey(keyName(partner.id, "partner"))
-        go(.held)
         let pin = try packet.open(PIN.self, as: .pin, session: partner.id, with: key)
         guard pin.isValid else { throw ExchangeError.invalid }
+        go(.received)
+        receivedDevice = partner.invite.device
         if let receipt = partner.receipt {
             try prepare(receipt, "PIN receipt")
-            notice = "PIN already saved. You can return its receipt again."
+            notice = "This PIN was already saved. Its receipt is ready to share again."
             return
         }
         let receipt = try Packet.seal(Receipt(challenge: pin.challenge), as: .receipt,
@@ -404,16 +484,47 @@ final class Setup {
         saved.partners[index].addedAt = .now
         try persist()
         try prepare(receipt, "PIN receipt")
-        notice = isLocal ? "Test PIN saved. Return its receipt to continue." :
-            "PIN saved in Keychain. Share its receipt so your partner can apply it."
     }
 
     /// Prepares a held PIN's receipt again, for a partner who still needs it.
     func shareReceipt(_ partner: PartnerSetup) throws {
         guard let receipt = partner.receipt else { throw AppIssue.missing }
+        go(.received)
+        receivedDevice = partner.invite.device
         try prepare(receipt, "PIN receipt")
-        notice = isLocal ? "Return this receipt to the setup side." :
-            "Share this receipt with your partner so they can apply the PIN."
+    }
+
+    /// Orders every page of both roles, so a change of page can slide forward or back.
+    var flowPosition: Int {
+        switch page {
+        case .home: return 0
+        case .host:
+            guard let host = saved.host else { return 10 + prep.rawValue }
+            switch host.step {
+            case .invitation: return 20
+            case .awaitingReceipt: return 21
+            case .pinReady, .verifyPIN: return 30 + entry.rawValue
+            case .offerEnrollment: return 40
+            case .awaitingEnrollmentReply: return receivedEnrollment == nil ? 41 : 42
+            case .confirmEnrollment: return 43
+            case .complete: return 50
+            }
+        case .join: return awaitingPIN ? 61 : 60
+        case .received: return providingRecovery ? 71 : 70
+        case .enrollment: return 80
+        case .held: return 90
+        }
+    }
+
+    @ObservationIgnored private var shownPosition: Int?
+    @ObservationIgnored private var movingForward = true
+
+    /// Whether the page now shown follows the previous one. Read while drawing, so the
+    /// incoming page knows which side to slide in from.
+    func isMovingForward(to position: Int) -> Bool {
+        if let shown = shownPosition, shown != position { movingForward = position > shown }
+        shownPosition = position
+        return movingForward
     }
 
     private func backfillHeldDates() {
@@ -461,14 +572,15 @@ final class Setup {
 
     /// Types text on the connected device after a short countdown, or simulates it in practice.
     private func typeOnDevice(_ text: String) async throws {
-        guard mode != .practice else { return }
         guard BluetoothKeyboard.accepts(text) else { throw BluetoothKeyboard.Issue.unsupportedText }
         try await countdown()
+        guard mode != .practice else { return }
         try await keyboard.type(text)
     }
 
+    /// Counts down before typing. Practice counts down too but needs no connection.
     private func countdown() async throws {
-        try keyboard.requireConnection()
+        if mode != .practice { try keyboard.requireConnection() }
         for remaining in (1...2).reversed() {
             notice = "Typing in \(remaining)…"
             try await Task.sleep(for: .seconds(1))
@@ -543,8 +655,6 @@ final class Setup {
         pinFilled = false
         notice = ""
         try persist()
-        // Only the add-recovery route reaches Apple's recovery screen; the other route ends here.
-        if passcodeRoute == .change { try finishSetup() }
     }
 
     func startEnrollment() throws {
@@ -590,17 +700,18 @@ final class Setup {
         guard request.expires > .now else { throw ExchangeError.expired }
         _ = try ExchangeKey.PublicKey(rawRepresentation: request.publicKey)
         enrollmentRequest = (partner.id, request)
-        account = ""
-        password = ""
         go(.enrollment)
+        // Tests prefill a sample so nothing real is typed; the fields still work as in real use.
+        account = isLocal ? "test@lockit.invalid" : ""
+        password = isLocal ? "LockIt-Sample-27" : ""
     }
 
     func makeEnrollmentReply() throws {
         guard let (id, request) = enrollmentRequest,
               let partner = saved.partners.first(where: { $0.id == id }) else { throw ExchangeError.unexpected }
         guard request.expires > .now else { throw ExchangeError.expired }
-        let address = isLocal ? "test@lockit.invalid" : account.trimmingCharacters(in: .whitespacesAndNewlines)
-        let secret = isLocal ? "LockIt-Sample-27" : password
+        let address = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = password
         guard EnrollmentReply.validAccount(address), EnrollmentReply.validPassword(secret) else {
             notice = "Enter the Apple Account email or phone number and password."
             return

@@ -3,10 +3,6 @@ import Sparkle
 import UniformTypeIdentifiers
 import ScreenTimeExchange
 
-private extension UTType {
-    static let lockItShare = UTType(exportedAs: "net.ponnekanti.lockit.exchange", conformingTo: .json)
-}
-
 @MainActor
 private final class WindowLifecycle: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -75,6 +71,7 @@ private final class DeveloperMenuReveal: NSObject, NSMenuDelegate {
 
 @main
 struct LockItApp: App {
+    static let partnerWindow = "partner"
     @NSApplicationDelegateAdaptor(WindowLifecycle.self) private var lifecycle
     private let setup = Setup()
     private let developerMenu = DeveloperMenuReveal()
@@ -88,7 +85,7 @@ struct LockItApp: App {
         Window("LockIt", id: "main") {
             Group {
                 if let test = setup.localTest {
-                    PartnerWindow(setup: test, exitTest: setup.exitTest)
+                    PartnerWindow(setup: test.setup, exitTest: setup.exitTest)
                 } else {
                     PartnerWindow(setup: setup)
                 }
@@ -98,15 +95,31 @@ struct LockItApp: App {
                 setup.keyboard.refreshAuthorization()
             }
             .onOpenURL { url in
-                let active = setup.localTest ?? setup
                 Task {
-                    do { try active.open(url) }
-                    catch { active.report(error) }
+                    do { try setup.openFromSystem(url) }
+                    catch { (setup.localTest?.setup ?? setup).report(error) }
                 }
             }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
+
+        // A local test's partner side, so attachments travel between two windows as between two Macs.
+        Window("Partner Mac", id: Self.partnerWindow) {
+            Group {
+                if let test = setup.localTest {
+                    PartnerWindow(setup: test.partner, exitTest: setup.exitTest)
+                } else {
+                    Text("Start a local test to use this window.")
+                        .foregroundStyle(.secondary)
+                        .padding(40)
+                }
+            }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentSize)
+        .defaultPosition(.trailing)
+        .restorationBehavior(.disabled)
         .commands {
             CommandGroup(replacing: .newItem) { }
             CommandGroup(after: .appInfo) {
@@ -132,6 +145,8 @@ struct LockItApp: App {
 private struct PartnerWindow: View {
     @Bindable var setup: Setup
     var exitTest: (() -> Void)?
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     /// Setup pages share a minimum height so the window doesn't jump between steps.
     private static let flowHeight: CGFloat = 250
@@ -139,15 +154,27 @@ private struct PartnerWindow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             topBar
-            Group {
-                switch setup.page {
-                case .home: home
-                case .host: host
-                case .join: join
-                case .held: held
-                case .enrollment: enrollment
+            let position = setup.flowPosition
+            let forward = setup.isMovingForward(to: position)
+            ZStack(alignment: .topLeading) {
+                Group {
+                    switch setup.page {
+                    case .home: home
+                    case .host: host
+                    case .join: join
+                    case .received: received
+                    case .held: held
+                    case .enrollment: enrollment
+                    }
                 }
+                .id(position)
+                // The next page drifts in from the right and fades up; going back, from the left.
+                .transition(.asymmetric(
+                    insertion: .offset(x: forward ? 24 : -24).combined(with: .opacity),
+                    removal: .opacity.animation(.easeOut(duration: 0.1))
+                ))
             }
+            .animation(.easeOut(duration: 0.25), value: position)
             .disabled(setup.busy)
         }
         .padding(.horizontal, 24)
@@ -158,26 +185,45 @@ private struct PartnerWindow: View {
         .fileImporter(isPresented: $setup.importing, allowedContentTypes: [.lockItShare, .json]) { result in
             run { try setup.open(result.get()) }
         }
-        .sheet(isPresented: $setup.showingLimitsExample) { limitsExample }
         .modifier(Dialogs(setup: setup))
+        .onDrop(of: [.lockItShare, .json, .fileURL], isTargeted: $setup.dropTargeted) { providers in
+            guard let first = providers.first, !setup.busy else { return false }
+            // NSItemProvider is thread-safe; its loading runs off the main actor.
+            nonisolated(unsafe) let provider = first
+            Task {
+                do { try setup.open(await Attachments.packet(from: provider)) }
+                catch { setup.report(error) }
+            }
+            return true
+        }
+        .overlay {
+            if setup.dropTargeted {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onAppear { if setup.side == .setup { openWindow(id: LockItApp.partnerWindow) } }
+        .onDisappear { if setup.side == .setup { dismissWindow(id: LockItApp.partnerWindow) } }
     }
 
     @ViewBuilder private var topBar: some View {
         if let exitTest {
             HStack {
                 Button("Exit Test", action: exitTest)
-                Spacer()
-                Text(setup.mode == .practice ? "Practice" : "\(setup.setupDevice.name) Test")
-                if setup.mode != .practice, setup.page != .held,
-                   setup.saved.partners.contains(where: { $0.receipt != nil }) {
-                    Button("Test PINs") { setup.go(.held) }
+                if setup.side == .setup {
+                    Button("Show Partner Mac") { openWindow(id: LockItApp.partnerWindow) }
                 }
+                Spacer()
+                Text("\(setup.mode == .practice ? "Practice" : "\(setup.setupDevice.name) Test") · \(setup.side == .partner ? "Partner Mac" : "Setup Mac")")
             }
             .buttonStyle(.plain)
             .font(.callout)
             .foregroundStyle(.secondary)
             .disabled(setup.busy)
-        } else if setup.page != .home {
+        }
+        if setup.page != .home {
             Button { setup.go(.home) } label: {
                 Label("Home", systemImage: "chevron.left")
             }
@@ -188,19 +234,94 @@ private struct PartnerWindow: View {
         }
     }
 
-    @ViewBuilder private var shareButton: some View {
+    /// The prepared attachment as a file you can pick up, with its one instruction beside it:
+    /// drag it into a conversation (or, in a test, onto the other window), or use Share.
+    @ViewBuilder private func shareFile(_ instruction: String) -> some View {
         if let file = setup.share {
-            if setup.isLocal {
-                Button(setup.page == .host ? "Pass to Partner" : "Pass to Setup") {
-                    run { try setup.open(file) }
+            HStack(spacing: 14) {
+                fileTile(file)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(instruction)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ShareLink(item: file) {
+                        Label("Share…", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
-            } else {
-                ShareLink(item: file) {
-                    Label("Share…", systemImage: "square.and.arrow.up")
-                }
-                .buttonStyle(.borderedProminent)
+                Spacer(minLength: 0)
             }
+        }
+    }
+
+    private static let tileSize = CGSize(width: 116, height: 92)
+
+    /// A Finder-style document: open-hand cursor, lifts on hover, and drags as the file itself.
+    private func fileTile(_ file: URL) -> some View {
+        let name = file.deletingPathExtension().lastPathComponent
+        let icon = NSWorkspace.shared.icon(forFile: file.path)
+        let lifted = setup.fileHovered
+        return VStack(spacing: 4) {
+            Image(nsImage: icon)
+                .resizable()
+                .frame(width: 48, height: 48)
+            Text(name)
+                .font(.caption)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .truncationMode(.middle)
+        }
+        .padding(8)
+        .frame(width: Self.tileSize.width, height: Self.tileSize.height)
+        .background(.background, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
+        .shadow(color: .black.opacity(lifted ? 0.22 : 0.08), radius: lifted ? 7 : 2, y: lifted ? 4 : 1)
+        .scaleEffect(lifted ? 1.04 : 1)
+        .animation(.easeOut(duration: 0.15), value: lifted)
+        .onHover { setup.fileHovered = $0 }
+        .pointerStyle(.grabIdle)
+        .onDrag {
+            NSItemProvider(contentsOf: file) ?? NSItemProvider()
+        } preview: {
+            HStack(spacing: 8) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .frame(width: 40, height: 40)
+                Text(name).font(.callout)
+            }
+            .padding(8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(name) file")
+        .accessibilityHint("Drag into a conversation to send it.")
+    }
+
+    /// Where an expected attachment goes: an empty slot the shape of a file tile.
+    /// A drop anywhere on the window counts; Choose File… is the alternative.
+    private func dropZone(_ prompt: String) -> some View {
+        let targeted = setup.dropTargeted
+        let tint = targeted ? Color.accentColor : Color.secondary
+        return HStack(spacing: 14) {
+            Image(nsImage: NSWorkspace.shared.icon(for: .lockItShare))
+                .resizable()
+                .frame(width: 48, height: 48)
+                .opacity(targeted ? 0.8 : 0.3)
+                .saturation(targeted ? 1 : 0)
+                .frame(width: Self.tileSize.width, height: Self.tileSize.height)
+                .background {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(targeted ? Color.accentColor.opacity(0.08) : .clear)
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(tint.opacity(targeted ? 1 : 0.5),
+                                      style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                }
+                .animation(.easeOut(duration: 0.15), value: targeted)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(prompt)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Choose File…") { setup.importing = true }
+            }
+            Spacer(minLength: 0)
         }
     }
 
@@ -258,16 +379,18 @@ extension PartnerWindow {
                 Text("Lock Screen Time with a PIN your partner holds.")
                     .foregroundStyle(.secondary)
             }
-            Group {
-                if let host = setup.saved.host {
-                    Button("Resume \(host.device) Setup") { setup.beginHost() }
-                } else {
-                    Button("Set Up an iPhone or iPad") { setup.beginHost() }
+            if setup.side != .partner {
+                Group {
+                    if let host = setup.saved.host {
+                        Button("Resume \(host.device) Setup") { setup.beginHost() }
+                    } else {
+                        Button("Set Up an iPhone or iPad") { setup.beginHost() }
+                    }
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            if !setup.isLocal, !setup.keyboard.hasAccess {
+            if setup.side != .partner, setup.mode != .practice, !setup.keyboard.hasAccess {
                 HStack(spacing: 4) {
                     Text("LockIt needs Bluetooth access.")
                         .foregroundStyle(.secondary)
@@ -276,14 +399,10 @@ extension PartnerWindow {
                 }
                 .font(.callout)
             }
-            Divider()
-            HStack {
-                if setup.isLocal {
-                    Button("Test PINs") { setup.go(.held) }
-                } else {
-                    Button("Open Attachment…") { setup.importing = true }
-                    Button("Held PINs") { setup.go(.held) }
-                }
+            if setup.side != .partner { Divider() }
+            dropZone("Drag a LockIt attachment here to open it.")
+            if setup.side != .setup {
+                Button(setup.isLocal ? "Test PINs" : "Held PINs") { setup.go(.held) }
             }
             notice
         }
@@ -321,7 +440,7 @@ extension PartnerWindow {
             page("Set a temporary passcode") {
                 path("Settings", "Screen Time", "Lock Screen Time Settings")
                 steps("Enter **1234** twice.",
-                      "If asked for a recovery Apple Account, swipe down to dismiss it.")
+                      "If asked for a recovery Apple Account, swipe down to dismiss it. LockIt can link one later.")
                 secondary("Skip this if the device already has a passcode.")
             } leading: {
                 EmptyView()
@@ -335,11 +454,8 @@ extension PartnerWindow {
                 steps("Turn on **App Limits**, then tap **Add Limit**.",
                       "Choose apps, tap **Next**, and set a time.",
                       "Turn on **Block at End of Limit**, then tap **Add**.")
-                secondary("Some versions call this Time Allowances.")
             } leading: {
-                if Bundle.main.url(forResource: "AppLimitsExample", withExtension: "png") != nil {
-                    Button("View Example…") { setup.showingLimitsExample = true }
-                }
+                EmptyView()
             } trailing: {
                 backButton { setup.prep = .temporaryPasscode }
                 continueButton { setup.prep = .name }
@@ -368,9 +484,8 @@ extension PartnerWindow {
         switch host.step {
         case .invitation:
             page("Send the invitation") {
-                Text(setup.isLocal ? "Pass the invitation to play the partner on this Mac." :
-                     "Share the invitation with your partner, then open their acceptance.")
-                shareOrOpen("Show Invitation")
+                shareOrOpen("Show Invitation", send: "Send this invitation to your partner.",
+                            expecting: "your partner’s acceptance")
             } leading: {
                 endSetupButton
             } trailing: {
@@ -378,9 +493,8 @@ extension PartnerWindow {
             }
         case .awaitingReceipt:
             page("Send the encrypted PIN") {
-                Text(setup.isLocal ? "Pass the encrypted PIN to the partner side." :
-                     "Share the encrypted PIN, then open your partner’s receipt.")
-                shareOrOpen("Show Encrypted PIN")
+                shareOrOpen("Show Encrypted PIN", send: "Send this encrypted PIN to your partner.",
+                            expecting: "your partner’s receipt")
             } leading: {
                 endSetupButton
             } trailing: {
@@ -392,8 +506,9 @@ extension PartnerWindow {
             page("Set up recovery?") {
                 Text("If the device shows Apple’s passcode recovery screen, your partner can link their iCloud account to it.")
                 secondary("Without a recovery account, the lock can be bypassed with the device’s own iCloud account.")
+                secondary("If you linked a recovery account in an earlier setup, you can skip this.")
                 if host.partnerKey == nil {
-                    secondary("Open your partner’s original acceptance to continue.")
+                    dropZone("Drag your partner’s original acceptance here to continue.")
                 }
             } leading: {
                 skipRecoveryButton
@@ -402,9 +517,6 @@ extension PartnerWindow {
                     Button("Set Up Recovery") { run(setup.startEnrollment) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                } else {
-                    Button("Open Acceptance…") { setup.importing = true }
-                        .buttonStyle(.borderedProminent)
                 }
             }
         case .awaitingEnrollmentReply:
@@ -429,9 +541,11 @@ extension PartnerWindow {
                 }
             } else {
                 page("Send the recovery request") {
-                    Text(setup.isLocal ? "Pass the request to the partner side." :
-                         "Share the request with your partner, then open their reply. Keep Apple’s recovery screen open.")
-                    whileRequestActive { shareOrOpen("Show Recovery Request") }
+                    Text("Keep Apple’s recovery screen open on the device.")
+                    whileRequestActive {
+                        shareOrOpen("Show Recovery Request", send: "Send this request to your partner.",
+                                    expecting: "your partner’s reply")
+                    }
                 } leading: {
                     restartRecoveryButton
                     skipRecoveryButton
@@ -441,8 +555,7 @@ extension PartnerWindow {
             }
         case .confirmEnrollment:
             page("Submit the recovery details") {
-                Text(practice ? "Sample reply decrypted." :
-                     setup.isLocal ? "Clear the sample password without submitting it." :
+                Text(setup.mode.isDeviceTest ? "Clear the sample password without submitting it." :
                      "Tap **Next** on the device, then confirm here once Apple accepts them.")
                 if !practice {
                     actions {
@@ -453,26 +566,24 @@ extension PartnerWindow {
                 restartRecoveryButton
                 skipRecoveryButton
             } trailing: {
-                Button(setup.isLocal ? "Finish Test" : "Apple Accepted It") {
-                    run(setup.isLocal ? setup.finishSetup : setup.finishWithRecovery)
+                // A device test never submits the sample, so it finishes without linking recovery.
+                Button(setup.mode.isDeviceTest ? "Finish Test" : "Apple Accepted It") {
+                    run(setup.mode.isDeviceTest ? setup.finishSetup : setup.finishWithRecovery)
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
         case .complete:
-            page(setup.isLocal ? "Test complete" : "Setup complete") {
-                Text(practice ? "LockIt completed the practice exchange." :
-                     setup.isLocal ? "The test PIN is saved under Test PINs." :
+            page(setup.mode.isDeviceTest ? "Test complete" : "Setup complete") {
+                Text(setup.mode.isDeviceTest ? "The test PIN is saved under Test PINs in the Partner Mac window." :
                      "Your partner holds the PIN and can share it when you need it.")
-                if !practice {
-                    callout("bell", "Forget this Mac on the device") {
-                        path("Settings", "Bluetooth", "\(BluetoothKeyboard.macName) ⓘ", "Forget This Device")
-                        secondary("It may be listed as \(BluetoothKeyboard.advertisedName).")
-                    }
+                callout("bell", "Forget this Mac on the device") {
+                    path("Settings", "Bluetooth", "\(BluetoothKeyboard.macName) ⓘ", "Forget This Device")
+                    secondary("It may be listed as \(BluetoothKeyboard.advertisedName).")
                 }
                 if host.recoveryLinked == true {
                     callout("lightbulb", "Changing the passcode later") {
-                        secondary("Don’t turn it off. Change it to **1234**, then use LockIt to change it again. Recovery stays linked.")
+                        secondary("Change it with LockIt instead of turning it off. Changing it keeps the recovery account linked.")
                     }
                 }
             } leading: {
@@ -502,20 +613,9 @@ extension PartnerWindow {
             }
         case .openPrompt:
             page("Open the passcode prompt") {
-                Picker("Route", selection: $setup.passcodeRoute) {
-                    Text("Keep the current iCloud recovery, or skip it").tag(Setup.PasscodeRoute.change)
-                    Text("Link your partner’s iCloud (hardest to bypass)").tag(Setup.PasscodeRoute.recovery)
-                }
-                .pickerStyle(.radioGroup)
-                .labelsHidden()
-                if setup.passcodeRoute == .change {
-                    secondary("Without a recovery account, the lock can be bypassed with the device’s own iCloud account.")
-                }
                 path("Settings", "Screen Time", "Change Screen Time Passcode")
                 VStack(alignment: .leading, spacing: 7) {
-                    steps(from: 1, setup.passcodeRoute == .change ?
-                          "Choose **Change Screen Time Passcode**." :
-                          "Choose **Turn Off Screen Time Passcode**.",
+                    steps(from: 1, "Choose **Change Screen Time Passcode**.",
                           "Enter the current passcode here, then choose **Type It**.")
                     HStack {
                         SecureField("Current passcode", text: $setup.currentPasscode)
@@ -526,13 +626,7 @@ extension PartnerWindow {
                     }
                     .padding(.leading, Self.stepIndent)
                     .padding(.vertical, 2)
-                    switch setup.passcodeRoute {
-                    case .change:
-                        steps(from: 3, "Stop at **Enter New Passcode**.")
-                    case .recovery:
-                        steps(from: 3, "Tap **Lock Screen Time Settings**.",
-                              "Stop at **Enter New Passcode**.")
-                    }
+                    steps(from: 3, "Stop at **Enter New Passcode**.")
                 }
                 keyboardStatus
             } leading: {
@@ -545,14 +639,9 @@ extension PartnerWindow {
             let repeatable = setup.pinFilled || host.step == .verifyPIN
             page("Enter the new PIN") {
                 Text("Look away from the device while LockIt types.")
-                if setup.passcodeRoute == .change {
-                    steps("Choose **Fill PIN**.",
-                          "When asked to re-enter it, choose **Repeat PIN**.",
-                          "If asked for a recovery Apple Account, swipe down to dismiss it.")
-                } else {
-                    steps("Choose **Fill PIN**.",
-                          "When asked to re-enter it, choose **Repeat PIN**.")
-                }
+                steps("Choose **Fill PIN**.",
+                      "When asked to re-enter it, choose **Repeat PIN**.",
+                      "If Apple asks for a recovery Apple Account, leave that screen open and choose **PIN Accepted**.")
                 actions {
                     Button("Fill PIN") { runAsync(setup.fillPIN) }
                     Button("Repeat PIN") { runAsync(setup.repeatPIN) }
@@ -563,7 +652,7 @@ extension PartnerWindow {
                 endSetupButton
             } trailing: {
                 backButton { setup.entry = .openPrompt }
-                Button(practice ? "Continue" : "PIN Accepted") { run(setup.verifyPIN) }
+                Button("PIN Accepted") { run(setup.verifyPIN) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(host.step != .verifyPIN)
@@ -748,54 +837,43 @@ extension PartnerWindow {
             .foregroundStyle(.secondary)
     }
 
-    private var limitsExample: some View {
+    private func shareOrOpen(_ title: String, send instruction: String, expecting reply: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            heading("App Limits example")
-            if let url = Bundle.main.url(forResource: "AppLimitsExample", withExtension: "png"),
-               let image = NSImage(contentsOf: url) {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 520)
-                    .accessibilityLabel("Two iPhone screens show App Limits and Block at End of Limit turned on.")
+            if setup.share == nil {
+                actions { Button(title) { run(setup.resumeSharing) } }
             }
-            HStack {
-                Spacer()
-                Button("Done") { setup.showingLimitsExample = false }
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(22)
-        .frame(width: 570)
-    }
-
-    private func shareOrOpen(_ title: String) -> some View {
-        actions {
-            if setup.share == nil { Button(title) { run(setup.resumeSharing) } }
-            shareButton
-            if !setup.isLocal { Button("Open Reply…") { setup.importing = true } }
+            shareFile(instruction)
+            dropZone("Drag \(reply) here.")
         }
     }
 
     // MARK: Partner pages
 
-    private var join: some View {
-        page("Hold a PIN", minHeight: 0) {
-            Text(setup.isLocal ? "You’re playing the partner who will hold the test PIN." :
-                 "You’ll hold the Screen Time PIN for \(setup.joiningName). Continue only if this invitation came from your partner.")
-            if setup.share != nil {
-                secondary(setup.isLocal ? "Return your acceptance to the setup side." :
-                          "Share the reply, then open the encrypted PIN your partner sends.")
+    /// The partner first replies to the invitation, then waits for the encrypted PIN on its own page.
+    @ViewBuilder private var join: some View {
+        if setup.awaitingPIN {
+            page("Hold a PIN", minHeight: 0) {
+                Text("LockIt saves \(setup.joiningName)’s PIN in your Keychain.")
+                dropZone("Drag the encrypted PIN here when it arrives.")
+            } leading: {
+                EmptyView()
+            } trailing: {
+                backButton { setup.awaitingPIN = false }
             }
-        } leading: {
-            EmptyView()
-        } trailing: {
-            if setup.share == nil {
-                Button("Accept Invitation") { run(setup.join) }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-            } else {
-                shareButton
+        } else {
+            page("Reply to the invitation", minHeight: 0) {
+                Text("You’ll hold the Screen Time PIN for \(setup.joiningName). Continue only if this invitation came from your partner.")
+                shareFile("Send this reply to your partner.")
+            } leading: {
+                EmptyView()
+            } trailing: {
+                if setup.share == nil {
+                    Button("Accept Invitation") { run(setup.join) }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    continueButton { setup.awaitingPIN = true }
+                }
             }
         }
     }
@@ -815,37 +893,68 @@ extension PartnerWindow {
                 if let expiry = setup.partnerRequestExpiry {
                     secondary("This request expires at \(expiry.formatted(date: .omitted, time: .shortened)).")
                 }
+                TextField("iCloud email or phone", text: $setup.account)
+                    .textFieldStyle(.roundedBorder)
+                SecureField("iCloud password", text: $setup.password)
+                    .textFieldStyle(.roundedBorder)
                 if setup.isLocal {
-                    secondary("Practice uses a sample account and password.")
-                } else {
-                    TextField("iCloud email or phone", text: $setup.account)
-                        .textFieldStyle(.roundedBorder)
-                    SecureField("iCloud password", text: $setup.password)
-                        .textFieldStyle(.roundedBorder)
+                    secondary("Tests fill in a sample account. Don’t enter real details.")
                 }
             } else {
-                Text(setup.isLocal ? "Return the sample reply to the setup side." :
-                     "Share the encrypted reply with your partner.")
+                shareFile("Send this encrypted reply to your partner.")
             }
         } leading: {
             EmptyView()
         } trailing: {
             if setup.share == nil {
-                Button(setup.isLocal ? "Use Sample Details" : "Encrypt") { run(setup.makeEnrollmentReply) }
+                Button("Encrypt") { run(setup.makeEnrollmentReply) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             } else {
-                shareButton
+                doneButton
             }
         }
+    }
+
+    /// After the partner saves a PIN: return the receipt, then finish or wait for a recovery request.
+    @ViewBuilder private var received: some View {
+        let device = setup.receivedDevice
+        let list = setup.isLocal ? "Test PINs" : "Held PINs"
+        if setup.providingRecovery {
+            page("Provide a recovery address", minHeight: 0) {
+                Text("If \(device)’s setup links your iCloud account for passcode recovery, you’ll get a request once the PIN is set. It expires five minutes after it’s sent.")
+                dropZone("Drag the recovery request here.")
+            } leading: {
+                EmptyView()
+            } trailing: {
+                backButton { setup.providingRecovery = false }
+                doneButton
+            }
+        } else {
+            page("PIN received", minHeight: 0) {
+                Text("The PIN for \(device) is saved in your Keychain under \(list).")
+                shareFile("Send this receipt to your partner.")
+            } leading: {
+                EmptyView()
+            } trailing: {
+                Button("Provide a Recovery Address") { setup.providingRecovery = true }
+                doneButton
+            }
+        }
+    }
+
+    /// Ends a partner step and shows where the PIN is kept.
+    private var doneButton: some View {
+        Button("Done") { setup.go(.held) }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
     }
 
     private var held: some View {
         let entries = setup.saved.partners.filter { $0.receipt != nil }
         return page(setup.isLocal ? "Test PINs" : "Held PINs", minHeight: 0) {
             if entries.isEmpty {
-                secondary(setup.isLocal ? "Test PINs appear here after the partner receives them." :
-                          "Open an encrypted PIN attachment to save it here.")
+                secondary("PINs you hold for others appear here.")
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -857,16 +966,9 @@ extension PartnerWindow {
             }
             .frame(maxHeight: entries.isEmpty ? 0 : min(CGFloat(entries.count) * 52, 208))
         } leading: {
-            if !setup.isLocal {
-                Button("Open Attachment…") { setup.importing = true }
-            }
+            EmptyView()
         } trailing: {
-            if setup.share != nil {
-                shareButton
-            } else if setup.isLocal {
-                Button("Back to Setup") { setup.go(.host) }
-                    .buttonStyle(.borderedProminent)
-            }
+            EmptyView()
         }
     }
 

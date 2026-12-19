@@ -17,7 +17,6 @@ rm -rf "$app"
 mkdir -p dist "$app/Contents/MacOS" "$resources" "$frameworks"
 cp Info.plist "$app/Contents/Info.plist"
 cp Assets/AppIcon.icns "$resources/AppIcon.icns"
-cp Assets/AppLimitsExample.png "$resources/AppLimitsExample.png"
 
 architectures=(arm64 x86_64)
 for option in "$@"; do

@@ -55,22 +55,34 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
 - **27:**
   - Fixed: after a partner opened an encrypted PIN, Held PINs showed “Share its receipt” but drew the Share button only in local tests, so real partners couldn’t send the receipt. The button now shows whenever a receipt is prepared.
   - Each held PIN’s ⋯ menu has **Share Receipt** (`Setup.shareReceipt`), which resends the stored receipt without reopening the PIN attachment.
+- **28:**
+  - The passcode route picker is gone (`PasscodeRoute` removed). Entry always uses **Change Screen Time Passcode**. The temporary passcode never gets a recovery account, so Apple asks for one after the new PIN; the user leaves it open and chooses **PIN Accepted**, which always leads to the recovery offer. The offer notes it can be skipped if recovery was linked in an earlier setup. Turning the passcode off is no longer used.
+  - The completion tip now says to change the passcode with LockIt rather than turn it off, without the interim change to 1234.
+  - Keychain items moved to service `net.ponnekanti.lockit`, labelled `LockIt`, so prompts name LockIt. Old items are copied on first read; that one read can still prompt with the old name, because a prompt’s name is fixed in the item’s access list when it’s created.
+  - Removed the App Limits example image and **View Example…** (out of date), and the “Time Allowances” note.
+  - Page changes animate: the incoming page drifts 24 pt and fades in from the right going forward, from the left going back; the outgoing page fades. `Setup.flowPosition` orders every page of both roles, and `isMovingForward(to:)` compares it with the last page drawn.
+  - Partner side: opening an encrypted PIN (or **Share Receipt** in Held PINs) shows **PIN received** with the receipt, **Provide a Recovery Address** (a page with the slot for the recovery request), and **Done**. The partner’s encrypted recovery reply page also has **Done**. Done goes to Held PINs.
+  - Attachments can be dropped anywhere on the window (`Attachments.packet(from:)` reads files and file promises).
+  - Draggability is shown, not told. A prepared attachment is a Finder-style file tile (`fileTile`): the document icon and name, an open-hand pointer (`pointerStyle(.grabIdle)`), a lift on hover (`Setup.fileHovered`), and a drag preview of the icon and name. Beside it sit the page’s one instruction (“Send this … to your partner.”) and **Share…** (`shareFile(_:)`). Pages that wait for a reply show the matching empty slot (`dropZone`): a dashed tile holding a faded icon, which lights up while a file is over the window, with its instruction (“Drag … here.”) and **Choose File…**. Keep each page’s instruction beside its card or slot, not in the paragraph above it. The toolchain can’t expand `@State`, so view state lives on `Setup`.
+  - The partner’s invitation page is split: **Reply to the invitation** (accept, then share the reply and Continue) and **Hold a PIN** (the slot for the encrypted PIN), tracked by `Setup.awaitingPIN`.
+  - Local tests run as two windows, **Setup Mac** and **Partner Mac** (`Setup.Side`, `Setup.LocalTest`), with the real pages and wording and no pass-through button. Attachments move between them by drag, Choose File…, or Share. Tests start at the first prep page. Practice counts down before simulated typing and finishes with recovery linked; device tests prefill a sample recovery account and finish without linking.
+  - A device test’s partner side keeps its own archive (`LockIt.iPhoneTest.partner.v1`, `LockIt.iPadTest.partner.v1`). On first use it copies Test PINs from the combined archive, and the setup side then drops its copy.
 
 ## Source map
 
 | File | Responsibility |
 | --- | --- |
 | [App.swift](Sources/LockIt/App.swift) | SwiftUI screens, paged setup flow, open/import handling, share sheet, recovery, Held PINs, and the Developer Mode menu. |
-| [Setup.swift](Sources/LockIt/Setup.swift) | Setup state machine, page state (`Prep`, `Entry`, `PasscodeRoute`), partner exchange, typing actions, recovery enrollment, and archive compatibility. |
+| [Setup.swift](Sources/LockIt/Setup.swift) | Setup state machine, page state (`Prep`, `Entry`, `awaitingPIN`, `providingRecovery`, `flowPosition`), partner exchange, typing actions, recovery enrollment, and archive compatibility. |
 | [BluetoothKeyboard.swift](Sources/LockIt/BluetoothKeyboard.swift) | BLE HID-over-GATT keyboard peripheral, connection state, and U.S. layout key mapping. |
 | [Exchange.swift](Sources/ScreenTimeExchange/Exchange.swift) | Versioned packets, HPKE encryption, session and kind checks, random PIN generation, and payload validation. |
 | [Platform.swift](Sources/LockIt/Platform.swift) | Keychain and attachment I/O. |
-| [build-app.sh](build-app.sh), [Info.plist](Info.plist), [Assets](Assets/) | Universal build, signing, Sparkle bundling, and disk image; bundle identity, permissions, and Sparkle keys; app icon and App Limits reference image. |
+| [build-app.sh](build-app.sh), [Info.plist](Info.plist), [Assets](Assets/) | Universal build, signing, Sparkle bundling, and disk image; bundle identity, permissions, and Sparkle keys; app icon. |
 | [release.sh](release.sh), [Package.swift](Package.swift) | GitHub release and Sparkle feed publishing; Sparkle dependency pin and rpath. |
 
 ## Exchange and state
 
-The **setup Mac** is next to the iPhone or iPad. The **partner Mac** holds the PIN and can be remote. Both use the same app. Users share attachments through the macOS share sheet in an existing trusted conversation. There is no LockIt server, account directory, or automatic transport. The invitation carries an unencrypted public key, a device label, and a 48-hour expiry. Its provenance comes from the conversation.
+The **setup Mac** is next to the iPhone or iPad. The **partner Mac** holds the PIN and can be remote. Both use the same app. Users share attachments through the macOS share sheet, or by dragging the file icon, in an existing trusted conversation. Received attachments open by double-click, drop, or **Choose File…**. There is no LockIt server, account directory, or automatic transport. The invitation carries an unencrypted public key, a device label, and a 48-hour expiry. Its provenance comes from the conversation.
 
 1. The setup Mac sends `invitation`. The partner accepts, stores their private key, and returns `join` sealed to the setup Mac’s public key.
 2. The setup Mac creates a random four-digit PIN and a 32-byte receipt challenge. It seals `pin` to the partner’s key and keeps a separate encrypted `localPIN` for installation.
@@ -83,8 +95,8 @@ The **setup Mac** is next to the iPhone or iPad. The **partner Mac** holds the P
 
 ### Persistence and upgrades
 
-- `UserDefaults` holds the regular archive at `LockIt.setup.v1`. It contains one optional host setup, partner entries, state, and encrypted pending packets. The real-device tests use `LockIt.iPhoneTest.v1` and `LockIt.iPadTest.v1`. Practice keeps its state and keys in memory.
-- Keychain service `com.local.lockit` stores keys and held PINs. It keeps the pre-rename name on purpose so existing PINs stay readable, so don’t change it. Items are filed under `<session UUID>.<role>`. Real-device test accounts have the `test.` prefix. Normal completion drops setup-side keys. Explicit removal under **Held PINs** removes the partner’s stored PIN and key.
+- `UserDefaults` holds the regular archive at `LockIt.setup.v1`. It contains one optional host setup, partner entries, state, and encrypted pending packets. The real-device tests use `LockIt.iPhoneTest.v1` and `LockIt.iPadTest.v1` for the setup side, and the same keys with `.partner.v1` for their Test PINs. Practice keeps its state and keys in memory.
+- Keychain service `net.ponnekanti.lockit` stores keys and held PINs. Items are labelled `LockIt`, the name Keychain prompts show. Builds 27 and earlier used `com.local.lockit`. `Vault.get` falls back to that name and copies the item over on first read. The original stays until the PIN is removed, because deleting it could prompt, and `Vault.remove` deletes both. `Vault.creationDate` takes the older copy’s date. Keep the fallback: held PINs not read since the update exist only under the old name. Items are filed under `<session UUID>.<role>`. Real-device test accounts have the `test.` prefix. Normal completion drops setup-side keys. Explicit removal under **Held PINs** removes the partner’s stored PIN and key.
 - Old host archives with a missing `deviceKind` default to iPhone. `deviceKind` now affects only labels. Old post-PIN recovery steps load as complete. Older Held PINs entries can recover their added date from the Keychain item’s creation date. Preserve these migrations when editing the archive types.
 - Attachment copies are written to the per-user temporary `LockIt` directory. Clean generated files separately from the settings archive and Keychain. Keep any held PIN that may still be active on a device, including real-device test PINs.
 
@@ -94,7 +106,7 @@ Page state that does not need to survive a relaunch is held in memory in `Setup`
 
 - **Prepare** (`Setup.Prep`, before `createHost`). The pages cover Share Across Devices, a temporary passcode, App Limits, and the device name.
 - **Exchange** (`invitation`, `awaitingReceipt`). Share or pass attachments as before. The Share button sits inline on host pages.
-- **Enter PIN** (`pinReady`/`verifyPIN`, `Setup.Entry`). The pages are Connect (pairing status), Open Prompt, and Enter. Open Prompt offers two routes in a radio group: keeping or skipping iCloud recovery (**Change Screen Time Passcode**), or adding a new iCloud recovery account, which turns the passcode off and then uses Lock Screen Time Settings. Each route lists its own steps. **Type It** types the current passcode digits that the user enters on the Mac. **Fill PIN** sets `pinFilled`. **Repeat PIN** persists `verifyPIN`, which enables **PIN Accepted**. After a relaunch the flow resumes on the Connect page.
+- **Enter PIN** (`pinReady`/`verifyPIN`, `Setup.Entry`). The pages are Connect (pairing status), Open Prompt, and Enter. Open Prompt has one path, **Change Screen Time Passcode**. If Apple then asks for a recovery account, the user leaves that screen open and chooses **PIN Accepted**; the recovery offer that follows can link the partner’s account or be skipped. **Type It** types the current passcode digits that the user enters on the Mac. **Fill PIN** sets `pinFilled`. **Repeat PIN** persists `verifyPIN`, which enables **PIN Accepted**. After a relaunch the flow resumes on the Connect page.
 - **Completion.** `finishWithRecovery()` from **Apple Accepted Recovery** sets `recoveryLinked`. It is decoded with `decodeIfPresent`, so older archives load. When set, the completion page shows the change-don’t-remove passcode tip.
 - **Recovery** (`offerEnrollment` → `awaitingEnrollmentReply` → `confirmEnrollment`).
   - The steps are sharing the request, then Fill Email, Next, and Fill Password. **Clear Field** is available throughout.
@@ -121,7 +133,7 @@ The standalone prototype (`/private/tmp/lockit-ble.NOxtmI/`, a scratch path that
 
 Build 19 has passed only the Practice walkthrough and compilation. These checks are still needed on real devices through the packaged app:
 - Pairing under the new name, and reconnection after app and OS restarts.
-- Fill PIN and Repeat PIN in both passcode routes.
+- Fill PIN and Repeat PIN, with and without Apple’s recovery prompt.
 - Type It (current passcode), plus the ⌘A behaviour of Clear Field.
 - Fill Email and Fill Password on Apple’s recovery screen.
 - Disconnecting mid-entry, and switching between two paired devices.
@@ -170,7 +182,7 @@ Publishing pushes code to every installed copy, and some of those copies hold ot
    - If a bad build is already live, publish a higher build right away. Don’t delete releases, because installed copies may be mid-update.
 
 Rules that must hold:
-- **Never change** the bundle ID (`net.ponnekanti.lockit`), the Keychain service name, the signing identity, or `SUPublicEDKey`. Never point `SUFeedURL` elsewhere. Each change breaks updates or settings for every installed copy, and the bundle ID also detaches the UserDefaults archive.
+- **Never change** the bundle ID (`net.ponnekanti.lockit`), the Keychain service name or its `com.local.lockit` fallback, the signing identity, or `SUPublicEDKey`. Never point `SUFeedURL` elsewhere. Each change breaks updates or settings for every installed copy, and the bundle ID also detaches the UserDefaults archive.
 - **Never commit** private keys, `.p12` files, exported EdDSA keys, or DMGs. Never print or log them.
 - **Missing signing material:** if the `LockIt Self-Signed` identity or the `LockIt` EdDSA key is missing from the keychain, stop and tell the user. Don’t create replacements: installed copies would reject or mistrust the new build. The user keeps offline backups of both, and restoring them is their job.
 - **No Developer ID:** the user chose not to pay for one. Don’t add notarization or hardened-runtime steps unless they ask.
@@ -178,5 +190,5 @@ Rules that must hold:
 
 ### Manual checks
 
-- **Practice Without a Device** runs both exchange roles, every setup page, Held PINs, and sample recovery on one Mac. It simulates typing. To reach it, hold Option while opening the LockIt menu, turn on **Developer Mode**, then choose **Test Locally…**. Developer Mode stays on after that.
+- **Practice Without a Device** opens a Setup Mac and a Partner Mac window that run every real page, including prep, Held PINs and sample recovery. Move each attachment between the windows by dragging its file icon onto the other window, or with **Choose File…** or **Share…**. It simulates typing. To reach it, hold Option while opening the LockIt menu, turn on **Developer Mode**, then choose **Test Locally…**. Developer Mode stays on after that.
 - **Test With My iPhone** and **Test With My iPad** type on a real device and set an actual PIN, which is held under **Test PINs**. Use a disposable setup. Clear any recovery sample without submitting it. Retrieve the test PIN before removing the temporary passcode or deleting its saved record.

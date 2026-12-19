@@ -30,16 +30,17 @@ LockIt keeps itself up to date. To check now, choose **LockIt › Check for Upda
 Choose **Set Up an iPhone or iPad** and follow the pages. Each one shows exactly where to go in Settings.
 
 1. **Prepare the device.** Turn off Share Across Devices. Set a temporary Screen Time passcode such as 1234. Add your app limits with **Block at End of Limit** turned on.
-2. **Invite your partner.** Share the invitation. When their reply arrives, open it, then share the encrypted PIN. Wait for their receipt.
+2. **Invite your partner.** Share the invitation. When their reply arrives, drag it from the conversation onto the LockIt window, then share the encrypted PIN. Wait for their receipt. You can also drag LockIt’s file icon straight into a conversation instead of using **Share…**.
 3. **Connect.** On the device, go to **Settings › Bluetooth** and tap **LockIt Keyboard**. It may appear as your Mac’s name instead. While the Mac is connected, the device’s on-screen keyboard is hidden, so LockIt has buttons to type for you.
-4. **Set the PIN.** Open the passcode prompt on the device, then choose **Fill PIN** and **Repeat PIN**. Look away while it types. If you’re not linking recovery and Apple asks for a recovery account, swipe down to dismiss it.
+4. **Set the PIN.** On the device, choose **Change Screen Time Passcode**, then choose **Fill PIN** and **Repeat PIN** in LockIt. Look away while it types. If Apple asks for a recovery account, leave that screen open. LockIt then offers to link your partner’s account, which you can skip.
 5. **Finish.** In **Settings › Bluetooth**, forget this Mac to get your on-screen keyboard back.
 
 ## Hold a PIN for someone
 
-1. Open the invitation they send you and choose **Accept Invitation**. Share the reply.
-2. When the encrypted PIN arrives, open it. LockIt saves it and creates a receipt. Choose **Share…** to send that back. To send it again later, open **Held PINs**, click the ⋯ button beside the PIN, and choose **Share Receipt**.
-3. To look up a PIN later, open **Held PINs** and choose **Reveal**.
+1. Drag the invitation they send you onto the LockIt window, or double-click it, and choose **Accept Invitation**. Share the reply.
+2. When the encrypted PIN arrives, drag it onto LockIt. LockIt saves it and creates a receipt. Choose **Share…** to send that back. To send it again later, open **Held PINs**, click the ⋯ button beside the PIN, and choose **Share Receipt**.
+3. If they want to link your iCloud account for recovery, choose **Provide a Recovery Address** and drag in their request when it arrives. Otherwise choose **Done**.
+4. To look up a PIN later, open **Held PINs** and choose **Reveal**.
 
 Only accept invitations from someone you know, sent in a conversation you trust.
 
@@ -47,7 +48,7 @@ Only accept invitations from someone you know, sent in a conversation you trust.
 
 When a Screen Time passcode is set for the first time, Apple offers to link an iCloud account so the passcode can be reset if it’s forgotten. Without one, the lock can be bypassed with the device’s own iCloud account. LockIt can link your partner’s account instead, which is the hardest setup to get around.
 
-To use it, choose **Link your partner’s iCloud** on the passcode page and send the request. Your partner has five minutes to enter their iCloud details on their own Mac. If the request expires, send a new one. LockIt then types the details into the device.
+To use it, dismiss Apple’s recovery prompt when you set the temporary passcode. After the new PIN, Apple asks for a recovery account again. Leave that screen open, choose **PIN Accepted**, then **Set Up Recovery** to send the request. If you linked recovery in an earlier setup, skip this. Your partner has five minutes to enter their iCloud details on their own Mac. If the request expires, send a new one. LockIt then types the details into the device.
 
 If you follow the steps you won’t see your partner’s password, but you could easily cheat to get it. So your partner should either:
 
@@ -55,7 +56,7 @@ If you follow the steps you won’t see your partner’s password, but you could
 - only do this if they’d trust you with the password, or
 - skip recovery.
 
-If you link recovery and later need a new passcode, don’t turn the passcode off. Change it to something simple like 1234, then run LockIt again. That keeps the recovery link in place.
+If you link recovery and later need a new passcode, change it with LockIt instead of turning it off. Changing it keeps the recovery account linked.
 
 ## Privacy
 
