@@ -164,6 +164,8 @@ private struct PartnerWindow: View {
                     case .reply: reply
                     case .recovery: recovery
                     case .held: held
+                    case .edit: edit
+                    case .approveEdit: approveEdit
                     }
                 }
                 .id(position)
@@ -388,6 +390,7 @@ extension PartnerWindow {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                Button("Edit Screen Time Settings") { setup.beginEdit() }
             }
             if setup.side != .partner, setup.mode != .practice, !setup.keyboard.hasAccess {
                 HStack(spacing: 4) {
@@ -522,15 +525,6 @@ extension PartnerWindow {
             page(setup.mode.isDeviceTest ? "Test complete" : "Setup complete") {
                 Text(setup.mode.isDeviceTest ? "The test PIN is saved under Test PINs in the Partner Mac window." :
                      "Your partner holds the PIN and can share it when you need it.")
-                callout("bell", "Forget this Mac on the device") {
-                    path("Settings", "Bluetooth", "\(BluetoothKeyboard.macName) ⓘ", "Forget This Device")
-                    secondary("It may be listed as \(BluetoothKeyboard.advertisedName).")
-                }
-                if host.recoveryLinked {
-                    callout("lightbulb", "Changing the passcode later") {
-                        secondary("Change it with LockIt instead of turning it off. Changing it keeps the recovery account linked.")
-                    }
-                }
             } leading: {
                 EmptyView()
             } trailing: {
@@ -713,6 +707,136 @@ extension PartnerWindow {
                     .disabled(host.step != .verifyPIN)
             }
         }
+    }
+
+    // MARK: Editing Screen Time settings
+
+    @ViewBuilder private var edit: some View {
+        Group {
+            switch setup.editStep {
+            case .choose: editChoose
+            case .request: editRequestPage
+            case .connect: editConnect
+            case .unlock: editUnlock
+            case .finished: editFinished
+            }
+        }
+        .task(id: setup.editStep) {
+            if setup.mode != .practice, [.connect, .unlock].contains(setup.editStep) { setup.keyboard.start() }
+        }
+    }
+
+    private var editChoose: some View {
+        let devices = setup.saved.devices
+        let ready = setup.editDeviceID != nil || !setup.editDeviceName.trimmingCharacters(in: .whitespaces).isEmpty
+        return page("Edit Screen Time settings") {
+            Text("Your partner approves each edit by sending the PIN back. LockIt types it into the device; you won’t see it.")
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("Device", selection: $setup.editDeviceID) {
+                ForEach(devices) { device in
+                    Text(device.device).tag(Optional(device.id))
+                }
+                Text("Another device").tag(UUID?.none)
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+            if setup.editDeviceID == nil {
+                TextField("Name", text: $setup.editDeviceName, prompt: Text("The name your partner knows it by"))
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { run(setup.createEditRequest) }
+                secondary("Your partner chooses which of their held PINs to send.")
+            }
+        } leading: {
+            if let id = setup.editDeviceID, let device = devices.first(where: { $0.id == id }) {
+                Button("Forget \(device.device)") { run { try setup.forgetDevice(device) } }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }
+        } trailing: {
+            Button("Create Request") { run(setup.createEditRequest) }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!ready)
+        }
+    }
+
+    private var editRequestPage: some View {
+        page("Send the edit request") {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if setup.editRequestActive(at: context.date), let expiry = setup.edit?.expires {
+                    VStack(alignment: .leading, spacing: 12) {
+                        secondary("Your partner has until \(expiry.formatted(date: .omitted, time: .shortened)) to approve.")
+                        if setup.share == nil {
+                            actions { Button("Show Edit Request") { run(setup.resumeEditSharing) } }
+                        }
+                        shareFile("Send this request to your partner.")
+                        dropZone("Drag your partner’s approval here.")
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        statusLine("This request expired before your partner approved it.", color: .orange)
+                        Button("Request Again") { run(setup.createEditRequest) }
+                    }
+                }
+            }
+        } leading: {
+            cancelEditButton
+        } trailing: {
+            EmptyView()
+        }
+    }
+
+    private var editConnect: some View {
+        page("Connect as a keyboard") {
+            path("Settings", "Bluetooth")
+            steps("Under **Other Devices**, tap **\(BluetoothKeyboard.advertisedName)** or **\(BluetoothKeyboard.macName)**.",
+                  "Tap **Pair** if asked.")
+            keyboardStatus
+        } leading: {
+            cancelEditButton
+        } trailing: {
+            continueButton { setup.editStep = .unlock }
+                .disabled(setup.mode != .practice && !setup.keyboard.isConnected)
+        }
+    }
+
+    private var editUnlock: some View {
+        page("Unlock Screen Time") {
+            path("Settings", "Screen Time", "App Limits")
+            steps("Tap the limit you want to change, or **Add Limit**.",
+                  "When the device asks for the Screen Time passcode, look away and choose **Type PIN**.",
+                  "Make your changes. If another menu asks for the passcode, choose **Type PIN** again.",
+                  "When you’re finished, choose **Done Editing** to clear the PIN from this Mac.")
+            actions {
+                Button("Type PIN") { runAsync(setup.typeEditPIN) }
+                Button("Clear Field") { runAsync(setup.clearField) }
+            }
+            keyboardStatus
+        } leading: {
+            EmptyView()
+        } trailing: {
+            Button("Done Editing") { setup.finishEdit() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private var editFinished: some View {
+        page("Editing finished") {
+            Text("The PIN is cleared from this Mac. Your partner still holds it.")
+        } leading: {
+            EmptyView()
+        } trailing: {
+            Button("Done") { setup.go(.home) }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private var cancelEditButton: some View {
+        Button("Cancel Edit") { setup.endEdit(); setup.go(.home) }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
     }
 
     // MARK: Keyboard status
@@ -914,6 +1038,52 @@ extension PartnerWindow {
                 Button("Create Reply") { run(setup.makeReply) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
+            } else {
+                doneButton
+            }
+        }
+    }
+
+    /// Approves one edit by sending the chosen held PIN, sealed to the request's one-time key.
+    @ViewBuilder private var approveEdit: some View {
+        let device = setup.editRequest?.request.device ?? "a device"
+        page("Approve an edit for \(device)", minHeight: 0) {
+            if setup.share == nil {
+                Text("\(device)’s owner wants to change its Screen Time settings. Approving sends the PIN so their Mac can type it. They won’t see it, but while Screen Time is unlocked they could change any of its settings.")
+                    .fixedSize(horizontal: false, vertical: true)
+                if let expiry = setup.editRequest?.request.expires {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if expiry > context.date {
+                            VStack(alignment: .leading, spacing: 12) {
+                                if setup.saved.partners.isEmpty {
+                                    secondary("You don’t hold a PIN for this device.")
+                                } else {
+                                    Picker("PIN to send", selection: $setup.approvingID) {
+                                        ForEach(setup.saved.partners) { partner in
+                                            Text("\(partner.device), added \(partner.addedAt.formatted(date: .abbreviated, time: .omitted))")
+                                                .tag(Optional(partner.id))
+                                        }
+                                    }
+                                    .pickerStyle(.radioGroup)
+                                }
+                                secondary("Approve by \(expiry.formatted(date: .omitted, time: .shortened)). To decline, don’t reply.")
+                            }
+                        } else {
+                            secondary("This request expired. Ask \(device)’s owner to send a new one.")
+                        }
+                    }
+                }
+            } else {
+                shareFile("Send this approval to your partner.")
+            }
+        } leading: {
+            EmptyView()
+        } trailing: {
+            if setup.share == nil {
+                Button("Approve") { run(setup.approveEdit) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(setup.approvingID == nil)
             } else {
                 doneButton
             }

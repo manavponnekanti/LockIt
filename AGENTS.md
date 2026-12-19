@@ -75,6 +75,11 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
   - Legacy configuration support was removed: `migrateLegacyDefaults` (`com.local.lockit` defaults), legacy `Step` names, and the combined test archive. There was only one installed user, on build 28.
   - Passed the Practice walkthrough on all three routes: recovery within 7 minutes, recovery expired then resent, and skip. Not yet checked by hand: **Resend Reply** in the Held PINs menu, and the migration with real build 28 data.
   - The partner’s reply page and Held PINs (when a PIN is revealed) suggest also saving the PIN somewhere else, with **Copy PIN**. Held PINs’ ⋯ menu has **Resend Reply** while the invitation is still valid, replacing **Share Receipt**.
+- **30 (unreleased):**
+  - **Edit Screen Time Settings** on Home. The setup Mac sends `editRequest` (in the clear: a one-time key, a device label, the original setup session if known, and a 10-minute expiry, `Setup.editLifetime`). The partner picks the held PIN to send (preselected by session, else by a unique name match) and returns `editApproval`, sealed to the one-time key. The setup Mac then connects as a keyboard, and **Type PIN** can be used as many times as Screen Time asks for the passcode; **Done Editing** drops the PIN and key (`EditSession`, memory only). The 10 minutes cover only receiving the approval.
+  - The completion and edit-finished pages no longer show the forget-this-Mac reminder or the change-don’t-remove passcode tip. `keyboard.stop()` already disconnects the device when setup or an edit finishes, and later changes go through **Edit Screen Time Settings**.
+  - Passed Practice: remembered device, Forget then request by name (case-insensitive match preselected), repeated **Type PIN**, **Done Editing**, and rejection of an approval after the edit ended or was cancelled. Not yet checked: expiry and **Request Again**, and a real device unlocking App Limits.
+  - The setup Mac now remembers each device it sets up (`Archive.devices`, `SetUpDevice`), recorded in `finishSetup`. **Forget** on the edit page removes the record only.
 
 ## Source map
 
@@ -99,11 +104,14 @@ The **setup Mac** is next to the iPhone or iPad. The **partner Mac** holds the P
 
 `Packet` uses CryptoKit HPKE with X25519, HKDF-SHA256, and ChaCha20-Poly1305. Packet version (2), session UUID, and packet kind are bound to the encryption context. Keep import checks bound to the current session and state, including the 16 KiB attachment limit and rejection of `recoveryPassword` as a top-level import.
 
+**Editing** after setup: `editRequest` → `editApproval` (see build 30). The approval carries the current PIN; nothing on the device or the partner side changes.
+
 **Recovery** is chosen on the setup side before the invitation is created. After **PIN Accepted**, if the reply’s details still match the in-memory one-time key and haven’t expired, the fill page types the account with **Fill Email** and decrypts the password only for **Fill Password**, then the user confirms with **Apple Accepted Recovery**. Otherwise the resend page explains why (`RecoveryGap`) and **Resend Request** sends a `recoveryRequest`, authenticated by the session key and sealed to the partner key, with a fresh 7-minute one-time key. The partner answers with `recoveryReply`, authenticated by the partner key. Quitting LockIt loses the one-time key; the pages then say so and offer the resend. **Finish Without Recovery** is always available, and the partner-held PIN remains the way back in.
 
 ### Persistence and upgrades
 
 - `UserDefaults` holds the archive at `LockIt.archive.v2`: one optional host setup and the held PINs. Device tests use `LockIt.iPhoneTest.setup.v2` / `LockIt.iPhoneTest.partner.v2` (and the iPad equivalents). Practice keeps everything in memory.
+- `Archive.devices` lists devices this Mac set up (session, name, kind, date, recovery), decoded with `decodeIfPresent` so earlier v2 archives load.
 - Nothing is stored in Keychain. The setup Mac’s session key and PIN are in the archive until setup finishes or ends; the partner’s PINs and keys stay until removed under **Held PINs**. The archive offers no protection from the Mac’s own user, which Keychain didn’t either; the setup side can always cheat, and the partner side is the partner’s own Mac.
 - Build 29 migrated build 28’s data once (`Setup.migrateLegacyArchives`, `LegacyKeychain`). Once no installed copy runs build 28 or earlier, both can be deleted. There are no other archive migrations; change archive types freely until there are more users, but keep held PINs readable.
 - Attachment copies are written to the per-user temporary `LockIt` directory. Clean generated files separately from the settings archive. Keep any held PIN that may still be active on a device, including real-device test PINs.
@@ -116,7 +124,8 @@ Page state that does not need to survive a relaunch is held in memory in `Setup`
 - **Invitation** (`invitation`). Share the invitation and drop in the reply. With recovery, the page shows how long the partner has to add their details.
 - **Enter PIN** (`pinReady`/`verifyPIN`, `Setup.Entry`). The pages are Connect (pairing status), Open Prompt, and Enter. Open Prompt has one path, **Change Screen Time Passcode**. **Type It** types the current passcode digits that the user enters on the Mac. **Fill PIN** sets `pinFilled`. **Repeat PIN** persists `verifyPIN`, which enables **PIN Accepted**. With recovery the user leaves Apple’s recovery-account prompt open; without it they swipe it away. After a relaunch the flow resumes on the Connect page.
 - **Recovery** (`fillRecovery` → `confirmRecovery`, or `resendRecovery`). Fill Email, Next, Fill Password, then **Apple Accepted Recovery** sets `recoveryLinked`. Device tests clear the sample and choose **Finish Test**. **Clear Field** is available throughout. Apple’s recovery screen shows only the account field first; the password field appears after **Next**.
-- **Completion.** When `recoveryLinked` is set, the completion page shows the change-don’t-remove passcode tip.
+- **Completion.** `recoveryLinked` is recorded on the host and in `SetUpDevice`.
+- **Editing** (`Page.edit`, `Setup.EditStep`: choose → request → connect → unlock → finished; partner `Page.approveEdit`). In memory only; a relaunch abandons it.
 - **Partner pages.** `reply` answers an invitation (recovery fields when asked for), `recovery` answers a resent request, and `held` lists held PINs. Write copy for each page’s current role; don’t reuse an older page’s wording.
 
 ## Device input
@@ -131,7 +140,7 @@ The setup Mac acts as a Bluetooth Low Energy keyboard (HID over GATT).
 - Typing requires exactly one subscribed device. The central is captured when a send starts. Each report checks that this central is still the only subscriber, and the send aborts with `Issue.disconnected` on loss or change. `.multiple` blocks typing until the extra device disconnects.
 - `Setup.typeOnDevice` counts down for two seconds, then types. Text must be printable ASCII. The key table assumes a U.S. layout. Digits use the top row, which was field-tested. Punctuation may differ on other hardware layouts. The account address is visible when filled, so the user can check it. **Clear Field** sends ⌘A, then 40 backspaces, because the on-screen keyboard is hidden while the Mac is connected.
 - On the setup Mac, secrets reach only HID reports and the settings archive. LockIt keeps them out of logs, process arguments, and the pasteboard. The partner’s **Copy PIN** is the one deliberate pasteboard use. The prototype’s `result.txt` logging was dropped. The device shows dots for PIN and password fields, and the UI asks the user to look away during PIN entry.
-- Bonded devices reconnect automatically when LockIt advertises again. The completion page suggests **Forget This Device** to restore the on-screen keyboard.
+- Bonded devices reconnect automatically when LockIt advertises again. Finishing setup or an edit calls `stop()`, which disconnects the device and brings back its on-screen keyboard.
 
 ### Field history and open checks
 

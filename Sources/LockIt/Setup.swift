@@ -66,15 +66,48 @@ struct PartnerSetup: Codable, Identifiable {
     var recoverySent = false
 }
 
+/// A device this Mac set up, so a later edit request can name it.
+struct SetUpDevice: Codable, Identifiable {
+    /// The setup session, which the partner's held PIN is filed under.
+    let id: UUID
+    let device: String
+    let deviceKind: DeviceKind
+    let setUpAt: Date
+    let recoveryLinked: Bool
+}
+
 struct Archive: Codable {
     var host: HostSetup?
     var partners: [PartnerSetup] = []
+    var devices: [SetUpDevice] = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        host = try container.decodeIfPresent(HostSetup.self, forKey: .host)
+        partners = try container.decodeIfPresent([PartnerSetup].self, forKey: .partners) ?? []
+        // Added in build 30.
+        devices = try container.decodeIfPresent([SetUpDevice].self, forKey: .devices) ?? []
+    }
+}
+
+/// One approved edit of a device's Screen Time settings. Memory only: quitting abandons it.
+struct EditSession {
+    let requestID: UUID
+    let device: String
+    let setupID: UUID?
+    let key: ExchangeKey
+    let expires: Date
+    let packet: Packet
+    /// The partner's PIN, once their approval arrives. Dropped by Done Editing.
+    var pin: String?
 }
 
 @MainActor
 @Observable
 final class Setup {
-    enum Page { case home, host, reply, recovery, held }
+    enum Page { case home, host, reply, recovery, held, edit, approveEdit }
     enum Mode {
         case regular, practice, iPhoneTest, iPadTest
         /// Types on a real device but never submits recovery details.
@@ -84,6 +117,8 @@ final class Setup {
     enum Prep: Int, CaseIterable { case shareAcrossDevices, temporaryPasscode, appLimits, recovery, name }
     /// PIN entry pages, shown once the partner's reply has arrived.
     enum Entry: Int, CaseIterable { case connect, openPrompt, enter }
+    /// Pages of an edit of Screen Time settings.
+    enum EditStep: Int { case choose, request, connect, unlock, finished }
     /// Which roles this instance plays. The regular app plays both; a local test runs each side
     /// in its own window with its own archive, so attachments travel between them as in real use.
     enum Side { case both, setup, partner }
@@ -139,6 +174,17 @@ final class Setup {
     private(set) var recoveryRequest: (session: UUID, request: RecoveryRequest)?
     /// The PIN just sent in a reply, so the partner can keep a copy elsewhere.
     private(set) var repliedPIN: String?
+
+    // Editing, in memory.
+    var editStep = EditStep.choose
+    /// The remembered device chosen on the edit page, or nil for another device.
+    var editDeviceID: UUID?
+    var editDeviceName = ""
+    private(set) var edit: EditSession?
+    /// An edit request the partner is answering, and the held PIN they chose for it.
+    private(set) var editRequest: (session: UUID, request: EditRequest)?
+    var approvingID: UUID?
+    static let editLifetime: TimeInterval = 10 * 60
 
     // Setup side, in memory.
     /// The one-time key for the partner's recovery password. Memory only: quitting abandons it.
@@ -331,7 +377,7 @@ final class Setup {
     }
 
     /// Attachments the partner opens; the rest are opened by the setup side.
-    private static let partnerKinds: Set<Kind> = [.invitation, .recoveryRequest]
+    private static let partnerKinds: Set<Kind> = [.invitation, .recoveryRequest, .editRequest]
 
     func go(_ page: Page) {
         self.page = page
@@ -374,6 +420,8 @@ final class Setup {
             }
         case .reply: return share == nil ? 60 : 61
         case .recovery: return share == nil ? 70 : 71
+        case .edit: return 100 + editStep.rawValue
+        case .approveEdit: return share == nil ? 110 : 111
         case .held: return 90
         }
     }
@@ -420,6 +468,10 @@ final class Setup {
             try receiveRecoveryRequest(packet)
         case .reply, .recoveryReply:
             try receiveHost(packet)
+        case .editRequest:
+            try receiveEditRequest(packet)
+        case .editApproval:
+            try receiveEditApproval(packet)
         case .recoveryPassword:
             throw ExchangeError.unexpected
         }
@@ -699,6 +751,9 @@ final class Setup {
         guard !recoveryLinked || host.step == .confirmRecovery else { throw ExchangeError.unexpected }
         host.recoveryLinked = recoveryLinked
         host.step = .complete
+        saved.devices.removeAll { $0.id == host.id }
+        saved.devices.append(SetUpDevice(id: host.id, device: host.device, deviceKind: host.deviceKind,
+                                         setUpAt: .now, recoveryLinked: recoveryLinked))
         host.key = nil
         host.pin = nil
         host.packet = nil
@@ -829,5 +884,128 @@ final class Setup {
         displayedPIN = nil
         displayedID = nil
         try persist()
+    }
+
+    // MARK: Editing Screen Time settings
+
+    func beginEdit() {
+        endEdit()
+        editStep = .choose
+        editDeviceID = saved.devices.last?.id
+        editDeviceName = ""
+        go(.edit)
+    }
+
+    /// The device the edit page has chosen: a remembered one, or the typed name.
+    private var editTarget: (name: String, setup: UUID?) {
+        if let id = editDeviceID, let device = saved.devices.first(where: { $0.id == id }) {
+            return (device.device, device.id)
+        }
+        return (editDeviceName.trimmingCharacters(in: .whitespacesAndNewlines), nil)
+    }
+
+    /// Creates the request, with a fresh one-time key for the partner's approval.
+    func createEditRequest() throws {
+        let target = edit.map { ($0.device, $0.setupID) } ?? editTarget
+        guard !target.0.isEmpty, target.0.utf8.count <= 120 else {
+            notice = "Enter the device’s name."
+            return
+        }
+        let key = ExchangeKey()
+        let expires = Date.now.addingTimeInterval(Self.editLifetime)
+        let request = EditRequest(publicKey: key.publicKey.rawRepresentation, expires: expires,
+                                  device: target.0, setup: target.1)
+        let requestID = UUID()
+        let packet = try Packet.editRequest(session: requestID, payload: request)
+        edit = EditSession(requestID: requestID, device: target.0, setupID: target.1, key: key,
+                           expires: expires, packet: packet)
+        go(.edit)
+        editStep = .request
+        try prepare(packet, "Edit request")
+    }
+
+    /// True while the partner's approval can still be accepted.
+    func editRequestActive(at date: Date = .now) -> Bool {
+        guard let edit else { return false }
+        return edit.expires > date
+    }
+
+    /// Shows the edit request again after leaving the page.
+    func resumeEditSharing() throws {
+        guard let edit else { throw AppIssue.missing }
+        try prepare(edit.packet, "Edit request")
+    }
+
+    private func receiveEditApproval(_ packet: Packet) throws {
+        guard var session = edit, session.requestID == packet.session else {
+            throw AppIssue.editEnded
+        }
+        guard session.pin == nil else { throw ExchangeError.alreadyHandled }
+        guard session.expires > .now else { throw ExchangeError.expired }
+        let approval = try packet.open(EditApproval.self, as: .editApproval, session: session.requestID,
+                                       with: session.key)
+        guard approval.pin.isValid else { throw ExchangeError.invalid }
+        session.pin = approval.pin.digits
+        edit = session
+        go(.edit)
+        editStep = .connect
+    }
+
+    /// Types the approved PIN into the device's passcode prompt. Available until Done Editing,
+    /// since moving between Screen Time menus can ask for it more than once.
+    func typeEditPIN() async throws {
+        guard editStep == .unlock, let pin = edit?.pin else { throw ExchangeError.unexpected }
+        try await withBusy {
+            try await typeOnDevice(pin)
+            notice = mode == .practice ? "Entry simulated." :
+                "If the device asks for the passcode again, choose Type PIN again."
+        }
+    }
+
+    /// Done Editing: the PIN and key leave this Mac's memory.
+    func finishEdit() {
+        edit = nil
+        keyboard.stop()
+        go(.edit)
+        editStep = .finished
+    }
+
+    /// Cancels or closes an edit, dropping anything it held.
+    func endEdit() {
+        if edit != nil { keyboard.stop() }
+        edit = nil
+    }
+
+    func forgetDevice(_ device: SetUpDevice) throws {
+        saved.devices.removeAll { $0.id == device.id }
+        if editDeviceID == device.id { editDeviceID = saved.devices.last?.id }
+        try persist()
+    }
+
+    // Partner side.
+
+    private func receiveEditRequest(_ packet: Packet) throws {
+        let request = try packet.editRequest()
+        go(.approveEdit)
+        editRequest = (packet.session, request)
+        let sameName = saved.partners.filter {
+            $0.device.localizedCaseInsensitiveCompare(request.device) == .orderedSame
+        }
+        approvingID = saved.partners.first(where: { $0.id == request.setup })?.id
+            ?? (sameName.count == 1 ? sameName[0].id : nil)
+    }
+
+    /// Seals the chosen held PIN to the request's one-time key.
+    func approveEdit() throws {
+        guard let (session, request) = editRequest else { throw AppIssue.missing }
+        guard request.expires > .now else { throw ExchangeError.expired }
+        guard let id = approvingID, let partner = saved.partners.first(where: { $0.id == id }) else {
+            notice = "Choose which PIN to send."
+            return
+        }
+        let packet = try Packet.seal(EditApproval(pin: PIN(digits: partner.pin)), as: .editApproval,
+                                     session: session, to: request.publicKey)
+        notice = ""
+        try prepare(packet, "Edit approval")
     }
 }

@@ -34,7 +34,12 @@ Choose **Set Up an iPhone or iPad** and follow the pages. Each one shows exactly
 3. **Invite your partner.** Share the invitation. When their reply arrives, drag it from the conversation onto the LockIt window. You can also drag LockIt’s file icon straight into a conversation instead of using **Share…**.
 4. **Connect.** On the device, go to **Settings › Bluetooth** and tap **LockIt Keyboard**. It may appear as your Mac’s name instead. While the Mac is connected, the device’s on-screen keyboard is hidden, so LockIt has buttons to type for you.
 5. **Set the PIN.** On the device, choose **Change Screen Time Passcode**, then choose **Fill PIN** and **Repeat PIN** in LockIt. Look away while it types. If Apple then asks for a recovery account, leave that screen open if you chose recovery, or swipe it away if you didn’t, and choose **PIN Accepted**.
-6. **Finish.** In **Settings › Bluetooth**, forget this Mac to get your on-screen keyboard back.
+
+## Change your limits later
+
+Choose **Edit Screen Time Settings**, pick the device, and send the request to your partner. When their approval arrives, connect the device as a keyboard and go to **Settings › Screen Time › App Limits**. Each time the device asks for the Screen Time passcode, choose **Type PIN**. When you’re finished, choose **Done Editing**, which clears the PIN from your Mac. Your partner has 10 minutes to approve a request.
+
+If your partner gets an edit request, they choose which held PIN it’s for and choose **Approve**, or simply don’t reply to decline. While Screen Time is unlocked, any of its settings can be changed.
 
 ## Hold a PIN for someone
 
@@ -56,8 +61,6 @@ If you follow the steps you won’t see your partner’s password, but you could
 - use a new iCloud account linked to nothing valuable,
 - only do this if they’d trust you with the password, or
 - skip recovery.
-
-If you link recovery and later need a new passcode, change it with LockIt instead of turning it off. Changing it keeps the recovery account linked.
 
 ## Privacy
 

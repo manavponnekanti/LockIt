@@ -8,7 +8,7 @@ extension UTType {
 }
 
 enum AppIssue: LocalizedError {
-    case oversized, missing, developerModeDisabled, notAttachment
+    case oversized, missing, developerModeDisabled, notAttachment, editEnded
     case wrongWindow(partner: Bool)
 
     var errorDescription: String? {
@@ -16,6 +16,7 @@ enum AppIssue: LocalizedError {
         case .oversized: "This attachment is too large for a Screen Time setup."
         case .missing: "That setup is no longer available."
         case .developerModeDisabled: "Enable Developer Mode in the LockIt menu to test locally."
+        case .editEnded: "This approval is for an edit that has ended. To make more changes, send a new edit request."
         case .notAttachment: "That isn’t a LockIt attachment. Drop the .lockit file your partner sent."
         case .wrongWindow(let partner):
             partner ? "This attachment is for your partner. Open it in the Partner Mac window." :

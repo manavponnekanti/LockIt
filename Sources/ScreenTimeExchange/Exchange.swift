@@ -18,10 +18,14 @@ public enum ExchangeError: LocalizedError {
 
 public typealias ExchangeKey = Curve25519.KeyAgreement.PrivateKey
 
-/// What an attachment carries. Partner → setup: `reply`, `recoveryReply`. Setup → partner:
-/// `invitation`, `recoveryRequest`. `recoveryPassword` only travels inside recovery details.
+/// What an attachment carries. Partner → setup: `reply`, `recoveryReply`, `editApproval`.
+/// Setup → partner: `invitation`, `recoveryRequest`, `editRequest`. `recoveryPassword` only
+/// travels inside recovery details. `invitation` and `editRequest` are sent in the clear.
 public enum Kind: String, Codable, Sendable {
     case invitation, reply, recoveryRequest, recoveryReply, recoveryPassword
+    case editRequest, editApproval
+
+    var isClear: Bool { self == .invitation || self == .editRequest }
 }
 
 public struct Packet: Codable, Sendable {
@@ -34,26 +38,51 @@ public struct Packet: Codable, Sendable {
     public static let currentVersion = 2
     private static let cipher = HPKE.Ciphersuite.Curve25519_SHA256_ChachaPoly
 
+    /// An unencrypted packet. Its provenance comes from the conversation it arrives in.
+    private static func clear<Value: Encodable>(_ value: Value, as kind: Kind, session: UUID) throws -> Self {
+        Self(version: currentVersion, session: session, kind: kind,
+             body: try JSONEncoder().encode(value), encapsulatedKey: nil)
+    }
+
+    private func openClear<Value: Decodable>(_ type: Value.Type, as kind: Kind) throws -> Value {
+        try require(kind, session: session)
+        guard encapsulatedKey == nil else { throw ExchangeError.invalid }
+        return try JSONDecoder().decode(type, from: body)
+    }
+
+    private static func validLabel(_ label: String) -> Bool {
+        !label.isEmpty && label.utf8.count <= 120
+    }
+
     public static func invitation(session: UUID, payload: Invitation) throws -> Self {
-        Self(version: currentVersion, session: session, kind: .invitation,
-             body: try JSONEncoder().encode(payload), encapsulatedKey: nil)
+        try clear(payload, as: .invitation, session: session)
     }
 
     public func invitation(now: Date = .now) throws -> Invitation {
-        try require(.invitation, session: session)
-        guard encapsulatedKey == nil else { throw ExchangeError.invalid }
-        let invite = try JSONDecoder().decode(Invitation.self, from: body)
-        guard !invite.device.isEmpty, invite.device.utf8.count <= 120 else { throw ExchangeError.invalid }
+        let invite = try openClear(Invitation.self, as: .invitation)
+        guard Self.validLabel(invite.device) else { throw ExchangeError.invalid }
         guard invite.expires > now else { throw ExchangeError.expired }
         _ = try ExchangeKey.PublicKey(rawRepresentation: invite.publicKey)
         if let recovery = invite.recovery { try recovery.validate() }
         return invite
     }
 
+    public static func editRequest(session: UUID, payload: EditRequest) throws -> Self {
+        try clear(payload, as: .editRequest, session: session)
+    }
+
+    public func editRequest(now: Date = .now) throws -> EditRequest {
+        let request = try openClear(EditRequest.self, as: .editRequest)
+        guard Self.validLabel(request.device) else { throw ExchangeError.invalid }
+        guard request.expires > now else { throw ExchangeError.expired }
+        _ = try ExchangeKey.PublicKey(rawRepresentation: request.publicKey)
+        return request
+    }
+
     public static func seal<Value: Encodable>(_ value: Value, as kind: Kind,
                                               session: UUID, to publicKey: Data,
                                               authenticatedBy senderKey: ExchangeKey? = nil) throws -> Self {
-        guard kind != .invitation else { throw ExchangeError.invalid }
+        guard !kind.isClear else { throw ExchangeError.invalid }
         let recipient = try ExchangeKey.PublicKey(rawRepresentation: publicKey)
         let info = context(version: currentVersion, session: session, kind: kind)
         var sender: HPKE.Sender
@@ -72,7 +101,7 @@ public struct Packet: Codable, Sendable {
                                        session: UUID, with key: ExchangeKey,
                                        authenticatedBy senderPublicKey: Data? = nil) throws -> Value {
         try require(kind, session: session)
-        guard kind != .invitation, let encapsulatedKey else { throw ExchangeError.invalid }
+        guard !kind.isClear, let encapsulatedKey else { throw ExchangeError.invalid }
         let info = Self.context(version: version, session: session, kind: kind)
         var recipient: HPKE.Recipient
         if let senderPublicKey {
@@ -192,5 +221,31 @@ public struct RecoveryDetails: Codable, Sendable {
     private static func valid(_ field: String, maximumLength: Int) -> Bool {
         !field.isEmpty && field.utf8.count <= maximumLength
             && field.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+    }
+}
+
+/// Asks the partner to approve one edit of the device's Screen Time settings. Sent in the clear.
+public struct EditRequest: Codable, Sendable {
+    /// A one-time key for the approval. The setup Mac keeps its private half in memory only.
+    public let publicKey: Data
+    public let expires: Date
+    public let device: String
+    /// The setup session that set the PIN, when the setup Mac remembers it.
+    public let setup: UUID?
+
+    public init(publicKey: Data, expires: Date, device: String, setup: UUID?) {
+        self.publicKey = publicKey
+        self.expires = expires
+        self.device = device
+        self.setup = setup
+    }
+}
+
+/// The partner's approval: the current PIN, sealed to the request's one-time key.
+public struct EditApproval: Codable, Sendable {
+    public let pin: PIN
+
+    public init(pin: PIN) {
+        self.pin = pin
     }
 }
