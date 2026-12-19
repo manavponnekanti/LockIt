@@ -244,8 +244,12 @@ public struct EditRequest: Codable, Sendable {
 /// The partner's approval: the current PIN, sealed to the request's one-time key.
 public struct EditApproval: Codable, Sendable {
     public let pin: PIN
+    /// The setup session the PIN is filed under, so the setup Mac can remember the device.
+    /// Absent in approvals from build 30.
+    public let setup: UUID?
 
-    public init(pin: PIN) {
+    public init(pin: PIN, setup: UUID?) {
         self.pin = pin
+        self.setup = setup
     }
 }

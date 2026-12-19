@@ -37,7 +37,7 @@ Choose **Set Up an iPhone or iPad** and follow the pages. Each one shows exactly
 
 ## Change your limits later
 
-Choose **Edit Screen Time Settings**, pick the device, and send the request to your partner. When their approval arrives, connect the device as a keyboard and go to **Settings › Screen Time › App Limits**. Each time the device asks for the Screen Time passcode, choose **Type PIN**. When you’re finished, choose **Done Editing**, which clears the PIN from your Mac. Your partner has 10 minutes to approve a request.
+Choose **Edit Screen Time Settings**, pick the device, and send the request to your partner. When their approval arrives, connect the device as a keyboard and go to **Settings › Screen Time › App Limits**. Each time the device asks for the Screen Time passcode, choose **Type PIN**. When you’re finished, choose **Done Editing**, which clears the PIN from your Mac. Your partner has 10 minutes to approve a request. If the device isn’t listed, choose **Another device** and type its name; LockIt remembers it once your partner approves.
 
 If your partner gets an edit request, they choose which held PIN it’s for and choose **Approve**, or simply don’t reply to decline. While Screen Time is unlocked, any of its settings can be changed.
 

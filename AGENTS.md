@@ -75,11 +75,13 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
   - Legacy configuration support was removed: `migrateLegacyDefaults` (`com.local.lockit` defaults), legacy `Step` names, and the combined test archive. There was only one installed user, on build 28.
   - Passed the Practice walkthrough on all three routes: recovery within 7 minutes, recovery expired then resent, and skip. Not yet checked by hand: **Resend Reply** in the Held PINs menu, and the migration with real build 28 data.
   - The partner’s reply page and Held PINs (when a PIN is revealed) suggest also saving the PIN somewhere else, with **Copy PIN**. Held PINs’ ⋯ menu has **Resend Reply** while the invitation is still valid, replacing **Share Receipt**.
-- **30 (unreleased):**
+- **30:**
   - **Edit Screen Time Settings** on Home. The setup Mac sends `editRequest` (in the clear: a one-time key, a device label, the original setup session if known, and a 10-minute expiry, `Setup.editLifetime`). The partner picks the held PIN to send (preselected by session, else by a unique name match) and returns `editApproval`, sealed to the one-time key. The setup Mac then connects as a keyboard, and **Type PIN** can be used as many times as Screen Time asks for the passcode; **Done Editing** drops the PIN and key (`EditSession`, memory only). The 10 minutes cover only receiving the approval.
   - The completion and edit-finished pages no longer show the forget-this-Mac reminder or the change-don’t-remove passcode tip. `keyboard.stop()` already disconnects the device when setup or an edit finishes, and later changes go through **Edit Screen Time Settings**.
   - Passed Practice: remembered device, Forget then request by name (case-insensitive match preselected), repeated **Type PIN**, **Done Editing**, and rejection of an approval after the edit ended or was cancelled. Not yet checked: expiry and **Request Again**, and a real device unlocking App Limits.
   - The setup Mac now remembers each device it sets up (`Archive.devices`, `SetUpDevice`), recorded in `finishSetup`. **Forget** on the edit page removes the record only.
+- **31:**
+  - `EditApproval` carries `setup` (the held PIN’s session). When an edit was requested by typed name, the setup Mac adds that device to `Archive.devices` on receiving the approval, so later edits list it. This covers devices set up before build 30, whose setup Mac kept no record. `setUpAt` is then the date it was remembered, and `deviceKind` and `recoveryLinked` are unknown (iPhone, false); both are labels only.
 
 ## Source map
 

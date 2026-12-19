@@ -945,6 +945,12 @@ final class Setup {
         let approval = try packet.open(EditApproval.self, as: .editApproval, session: session.requestID,
                                        with: session.key)
         guard approval.pin.isValid else { throw ExchangeError.invalid }
+        // A device named by hand is remembered once its approval arrives, so later edits can pick it.
+        if session.setupID == nil, let id = approval.setup, !saved.devices.contains(where: { $0.id == id }) {
+            saved.devices.append(SetUpDevice(id: id, device: session.device, deviceKind: .iPhone,
+                                             setUpAt: .now, recoveryLinked: false))
+            try persist()
+        }
         session.pin = approval.pin.digits
         edit = session
         go(.edit)
@@ -1003,7 +1009,7 @@ final class Setup {
             notice = "Choose which PIN to send."
             return
         }
-        let packet = try Packet.seal(EditApproval(pin: PIN(digits: partner.pin)), as: .editApproval,
+        let packet = try Packet.seal(EditApproval(pin: PIN(digits: partner.pin), setup: partner.id), as: .editApproval,
                                      session: session, to: request.publicKey)
         notice = ""
         try prepare(packet, "Edit approval")
