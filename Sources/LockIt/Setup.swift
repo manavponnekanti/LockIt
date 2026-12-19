@@ -2,25 +2,24 @@ import Foundation
 import Observation
 import ScreenTimeExchange
 
+/// Where a setup is. Persisted, so a relaunch resumes on the same step.
 enum Step: String, Codable {
-    case invitation, awaitingReceipt, pinReady, verifyPIN, complete
-    case offerEnrollment, awaitingEnrollmentReply, confirmEnrollment
+    /// The invitation is out; waiting for the partner's reply.
+    case invitation
+    /// The PIN has arrived and is typed twice; `verifyPIN` once the repeat has been typed.
+    case pinReady, verifyPIN
+    /// The partner's recovery details are here and are being typed into Apple's recovery screen.
+    case fillRecovery
+    /// The password has been typed; waiting for the user to confirm that Apple accepted it.
+    case confirmRecovery
+    /// The recovery details expired, were lost when LockIt closed, or weren't sent: the request can be resent.
+    case resendRecovery
+    case complete
+}
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let value = try container.decode(String.self)
-        switch value {
-        // These steps were only reached after the user confirmed PIN entry.
-        case "recoveryCheck", "recoveryRequest", "verifyRecovery": self = .complete
-        // Builds 22–23 checked the password field before creating the request; that step is gone.
-        case "checkEnrollmentField": self = .offerEnrollment
-        default:
-            guard let step = Self(rawValue: value) else {
-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown setup step")
-            }
-            self = step
-        }
-    }
+/// Why the recovery request has to be resent.
+enum RecoveryGap: String, Codable {
+    case expired, closed, notSent
 }
 
 enum DeviceKind: String, Codable {
@@ -32,40 +31,39 @@ enum DeviceKind: String, Codable {
 struct HostSetup: Codable {
     let id: UUID
     let device: String
+    /// When the invitation expires.
     let expires: Date
-    var deviceKind: DeviceKind = .iPhone
+    var deviceKind: DeviceKind
+    /// Chosen before the invitation: whether to link the partner's iCloud account for recovery.
+    let wantsRecovery: Bool
     var step: Step = .invitation
+    /// This session's private key. Dropped when setup finishes.
+    var key: Data?
+    /// The attachment to share at this step: the invitation, or a resent recovery request.
     var packet: Packet?
-    var localPIN: Packet?
+    /// The PIN to type. Dropped once the device accepts it.
+    var pin: String?
     var partnerKey: Data?
-    var enrollmentExpires: Date?
-    /// Whether Apple Account recovery was linked during this setup.
-    var recoveryLinked: Bool?
-}
-
-extension HostSetup {
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(UUID.self, forKey: .id)
-        device = try container.decode(String.self, forKey: .device)
-        expires = try container.decode(Date.self, forKey: .expires)
-        deviceKind = try container.decodeIfPresent(DeviceKind.self, forKey: .deviceKind) ?? .iPhone
-        step = try container.decode(Step.self, forKey: .step)
-        if step != .complete {
-            packet = try container.decodeIfPresent(Packet.self, forKey: .packet)
-            localPIN = try container.decodeIfPresent(Packet.self, forKey: .localPIN)
-            partnerKey = try container.decodeIfPresent(Data.self, forKey: .partnerKey)
-            enrollmentExpires = try container.decodeIfPresent(Date.self, forKey: .enrollmentExpires)
-        }
-        recoveryLinked = try container.decodeIfPresent(Bool.self, forKey: .recoveryLinked)
-    }
+    /// When the current recovery request's one-time key stops working.
+    var recoveryExpires: Date?
+    /// Whether the partner's reply carried recovery details.
+    var recoverySent = false
+    var recoveryGap: RecoveryGap?
+    var recoveryLinked = false
 }
 
 struct PartnerSetup: Codable, Identifiable {
     let id: UUID
-    let invite: Invitation
-    var receipt: Packet?
-    var addedAt: Date?
+    let device: String
+    let pin: String
+    let addedAt: Date
+    /// This side's private key for the session. Nil for PINs moved from build 28.
+    var key: Data?
+    /// The setup Mac's key, to send the reply again and to check its recovery requests.
+    var setupKey: Data?
+    var invitationExpires: Date?
+    /// Whether this partner has sent recovery details for the session.
+    var recoverySent = false
 }
 
 struct Archive: Codable {
@@ -76,15 +74,15 @@ struct Archive: Codable {
 @MainActor
 @Observable
 final class Setup {
-    enum Page { case home, host, join, received, held, enrollment }
+    enum Page { case home, host, reply, recovery, held }
     enum Mode {
         case regular, practice, iPhoneTest, iPadTest
         /// Types on a real device but never submits recovery details.
         var isDeviceTest: Bool { self == .iPhoneTest || self == .iPadTest }
     }
-    /// Screen Time preparation pages shown before the invitation is created.
-    enum Prep: Int, CaseIterable { case shareAcrossDevices, temporaryPasscode, appLimits, name }
-    /// PIN entry pages, shown once the receipt has arrived.
+    /// Pages shown before the invitation is created.
+    enum Prep: Int, CaseIterable { case shareAcrossDevices, temporaryPasscode, appLimits, recovery, name }
+    /// PIN entry pages, shown once the partner's reply has arrived.
     enum Entry: Int, CaseIterable { case connect, openPrompt, enter }
     /// Which roles this instance plays. The regular app plays both; a local test runs each side
     /// in its own window with its own archive, so attachments travel between them as in real use.
@@ -108,12 +106,6 @@ final class Setup {
     private(set) var localTest: LocalTest?
     var page = Page.home
     var importing = false
-    /// Whether the partner has shared their reply and is waiting for the encrypted PIN.
-    var awaitingPIN = false
-    /// Whether the partner, after returning the receipt, is waiting for a recovery request.
-    var providingRecovery = false
-    /// The device whose PIN the partner just received.
-    private(set) var receivedDevice = ""
     /// Whether a file is being dragged over this side's window.
     var dropTargeted = false
     /// Whether the pointer is over the prepared attachment's file tile.
@@ -126,59 +118,79 @@ final class Setup {
     private(set) var busy = false
     private(set) var displayedPIN: String?
     private(set) var displayedID: UUID?
-    private(set) var enrollmentAccountFilled = false
+    private(set) var recoveryAccountFilled = false
     private(set) var pinFilled = false
     var prep = Prep.shareAcrossDevices
     var entry = Entry.connect
     var currentPasscode = ""
-    var enrollmentAccount: String? { receivedEnrollment?.account }
     var device = ""
+    /// The choice on the recovery prep page.
+    var wantsRecovery = true
     /// Labels only; input is identical for iPhone and iPad. Test modes still keep separate archives.
     var deviceKind = DeviceKind.iPhone
     var setupDevice: DeviceKind { saved.host?.deviceKind ?? deviceKind }
     var account = ""
     var password = ""
-    private var invitation: (UUID, Invitation)?
-    private var enrollmentRequest: (session: UUID, request: EnrollmentRequest)?
-    /// The one-time key for the partner's recovery password. Memory only: quitting abandons the request.
-    private var enrollmentKey: ExchangeKey?
-    static let enrollmentLifetime: TimeInterval = 5 * 60
 
-    /// True while a recovery request can still accept and use a reply.
-    func enrollmentActive(at date: Date = .now) -> Bool {
-        guard enrollmentKey != nil, let expiry = saved.host?.enrollmentExpires else { return false }
-        return expiry > date
-    }
-    var enrollmentExpiry: Date? { saved.host?.enrollmentExpires }
-    /// When the partner's received request expires, for display.
-    var partnerRequestExpiry: Date? { enrollmentRequest?.request.expires }
-    private var receivedEnrollment: EnrollmentReply?
-    private var practiceSecrets: [String: Data] = [:]
+    // Partner side, in memory.
+    /// The invitation being answered on the reply page.
+    private(set) var invitation: (session: UUID, invite: Invitation)?
+    /// A resent recovery request being answered on the recovery page.
+    private(set) var recoveryRequest: (session: UUID, request: RecoveryRequest)?
+    /// The PIN just sent in a reply, so the partner can keep a copy elsewhere.
+    private(set) var repliedPIN: String?
+
+    // Setup side, in memory.
+    /// The one-time key for the partner's recovery password. Memory only: quitting abandons it.
+    private var recoveryKey: ExchangeKey?
+    private var receivedRecovery: RecoveryDetails?
+    static let recoveryLifetime: TimeInterval = 7 * 60
+    static let invitationLifetime: TimeInterval = 48 * 60 * 60
+
     private let preferences: UserDefaults
     private static let developerModeKey = "LockIt.developerMode"
 
+    /// True while recovery details sealed to the current one-time key can still be used.
+    func recoveryActive(at date: Date = .now) -> Bool {
+        guard recoveryKey != nil, let expiry = saved.host?.recoveryExpires else { return false }
+        return expiry > date
+    }
+    var recoveryExpiry: Date? { saved.host?.recoveryExpires }
+    var recoveryAccount: String? { receivedRecovery?.account }
+    /// Why the current recovery details can't be used: they expired, or LockIt closed since.
+    func recoveryLapse(at date: Date = .now) -> RecoveryGap {
+        guard let expiry = saved.host?.recoveryExpires, expiry > date else { return .expired }
+        return .closed
+    }
+
+    /// The partner entry for the invitation or request being answered.
+    var answeringPartner: PartnerSetup? {
+        guard let id = invitation?.session ?? recoveryRequest?.session else { return nil }
+        return saved.partners.first { $0.id == id }
+    }
+    var answeringDevice: String {
+        invitation?.invite.device ?? answeringPartner?.device ?? "your partner’s device"
+    }
+    var invitationRecovery: RecoveryRequest? { invitation?.invite.recovery }
+    var recoveryRequestExpiry: Date? { recoveryRequest?.request.expires }
+
     /// Asks for Bluetooth permission at launch whenever macOS hasn't recorded a decision.
-    /// Each ad-hoc-signed build counts as a new app, so this can recur after an update.
     func requestBluetoothAtLaunch() {
         guard mode == .regular else { return }
         keyboard.refreshAuthorization()
         if keyboard.authorization == .notDetermined { keyboard.requestAccess() }
     }
 
-    /// The combined archive: the regular app, or a device test's setup side.
-    private static func archiveKey(_ mode: Mode) -> String? {
-        switch mode {
-        case .regular: "LockIt.setup.v1"
-        case .practice: nil
-        case .iPhoneTest: "LockIt.iPhoneTest.v1"
-        case .iPadTest: "LockIt.iPadTest.v1"
-        }
-    }
-
-    /// A device test's partner side keeps its Test PINs apart from the setup side.
+    /// The archive for this mode and side. Practice keeps everything in memory.
     private var archiveKey: String? {
-        guard let key = Self.archiveKey(mode) else { return nil }
-        return side == .partner ? key.replacingOccurrences(of: ".v1", with: ".partner.v1") : key
+        let test: String
+        switch mode {
+        case .regular: return "LockIt.archive.v2"
+        case .practice: return nil
+        case .iPhoneTest: test = "LockIt.iPhoneTest"
+        case .iPadTest: test = "LockIt.iPadTest"
+        }
+        return "\(test).\(side == .partner ? "partner" : "setup").v2"
     }
 
     init(mode: Mode = .regular, side: Side = .both, preferences: UserDefaults = .standard,
@@ -187,52 +199,16 @@ final class Setup {
         self.side = side
         self.keyboard = keyboard
         self.preferences = preferences
-        if mode == .regular { Self.migrateLegacyDefaults(into: preferences) }
+        var unmoved = 0
+        if mode == .regular { unmoved = Self.migrateLegacyArchives(preferences) }
         developerModeEnabled = mode == .regular && preferences.bool(forKey: Self.developerModeKey)
-        loadArchive()
-    }
-
-    private func loadArchive() {
-        guard let archiveKey else { return }
-        let combined = Self.archiveKey(mode)
-        // Before build 28 a device test kept both sides in one archive. The partner side takes over
-        // its Test PINs (they may still be active on a device); the setup side then drops its copy.
-        if side == .partner, preferences.data(forKey: archiveKey) == nil, let combined,
-           let data = preferences.data(forKey: combined),
-           let archive = try? JSONDecoder().decode(Archive.self, from: data) {
-            saved.partners = archive.partners
-            try? persist()
-            return
-        }
-        if let data = preferences.data(forKey: archiveKey),
+        if let archiveKey, let data = preferences.data(forKey: archiveKey),
            let archive = try? JSONDecoder().decode(Archive.self, from: data) {
             saved = archive
-            if side == .setup, !saved.partners.isEmpty, let combined,
-               preferences.data(forKey: combined.replacingOccurrences(of: ".v1", with: ".partner.v1")) != nil {
-                saved.partners = []
-                try? persist()
-            }
-            if let host = saved.host, host.step == .complete {
-                dropSecret(keyName(host.id, "host"))
-                dropSecret(keyName(host.id, "recovery"))
-                dropSecret(keyName(host.id, "enrollment"))
-                try? persist()
-            }
         }
-    }
-
-    /// Builds 22 and earlier used the bundle ID `com.local.lockit`, so their settings live in that
-    /// defaults domain. Copy them once; the old domain is left untouched.
-    private static func migrateLegacyDefaults(into preferences: UserDefaults) {
-        let legacyDomain = "com.local.lockit"
-        let migratedKey = "LockIt.migratedLegacyDefaults"
-        guard Bundle.main.bundleIdentifier != legacyDomain, !preferences.bool(forKey: migratedKey),
-              let legacy = UserDefaults(suiteName: legacyDomain) else { return }
-        for key in ["LockIt.setup.v1", "LockIt.iPhoneTest.v1", "LockIt.iPadTest.v1", developerModeKey]
-        where preferences.object(forKey: key) == nil {
-            if let value = legacy.object(forKey: key) { preferences.set(value, forKey: key) }
+        if unmoved > 0 {
+            notice = "\(unmoved == 1 ? "A held PIN is" : "\(unmoved) held PINs are") still in your Keychain. Quit and reopen LockIt, and allow Keychain access when asked, to move \(unmoved == 1 ? "it" : "them")."
         }
-        preferences.set(true, forKey: migratedKey)
     }
 
     private func persist() throws {
@@ -241,30 +217,79 @@ final class Setup {
         }
     }
 
-    private func keyName(_ session: UUID, _ role: String) -> String {
-        let prefix = isLocal ? "test." : ""
-        return "\(prefix)\(session.uuidString).\(role)"
+    // MARK: Moving held PINs from build 28
+
+    /// Builds 28 and earlier kept held PINs in Keychain and their settings in `*.v1` archives.
+    /// Each held PIN moves into the new archive, then its Keychain items are deleted. Setups
+    /// still in progress are dropped. Returns how many PINs couldn't be read yet; they stay
+    /// in the old archive and are retried at the next launch.
+    private static func migrateLegacyArchives(_ preferences: UserDefaults) -> Int {
+        preferences.removeObject(forKey: "LockIt.migratedLegacyDefaults")
+        let moves: [(sources: [String], prefix: String, destination: String)] = [
+            (["LockIt.setup.v1"], "", "LockIt.archive.v2"),
+            (["LockIt.iPhoneTest.partner.v1", "LockIt.iPhoneTest.v1"], "test.", "LockIt.iPhoneTest.partner.v2"),
+            (["LockIt.iPadTest.partner.v1", "LockIt.iPadTest.v1"], "test.", "LockIt.iPadTest.partner.v2"),
+        ]
+        var unmoved = 0
+        for move in moves {
+            for source in move.sources {
+                guard let data = preferences.data(forKey: source) else { continue }
+                guard var legacy = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                    preferences.removeObject(forKey: source)
+                    continue
+                }
+                var archive = preferences.data(forKey: move.destination)
+                    .flatMap { try? JSONDecoder().decode(Archive.self, from: $0) } ?? Archive()
+                if let host = legacy["host"] as? [String: Any], let id = host["id"] as? String {
+                    for role in ["host", "recovery", "enrollment"] { LegacyKeychain.remove("\(move.prefix)\(id).\(role)") }
+                    legacy["host"] = nil
+                }
+                var remaining: [[String: Any]] = []
+                for entry in legacy["partners"] as? [[String: Any]] ?? [] {
+                    guard let idString = entry["id"] as? String, let id = UUID(uuidString: idString) else { continue }
+                    let name = "\(move.prefix)\(idString)"
+                    // Accepted invitations whose PIN never arrived hold nothing worth keeping.
+                    guard entry["receipt"] != nil else {
+                        LegacyKeychain.remove("\(name).partner")
+                        continue
+                    }
+                    switch LegacyKeychain.read("\(name).held") {
+                    case .missing:
+                        LegacyKeychain.remove("\(name).partner")
+                    case .unavailable:
+                        remaining.append(entry)
+                    case .found(let pin):
+                        let device = (entry["invite"] as? [String: Any])?["device"] as? String ?? "Unnamed device"
+                        let added = (entry["addedAt"] as? Double).map(Date.init(timeIntervalSinceReferenceDate:))
+                            ?? LegacyKeychain.creationDate("\(name).held") ?? .now
+                        if !archive.partners.contains(where: { $0.id == id }) {
+                            archive.partners.append(PartnerSetup(id: id, device: device,
+                                                                 pin: String(decoding: pin, as: UTF8.self),
+                                                                 addedAt: added))
+                        }
+                        guard (try? preferences.set(JSONEncoder().encode(archive), forKey: move.destination)) != nil else {
+                            remaining.append(entry)
+                            continue
+                        }
+                        LegacyKeychain.remove("\(name).held")
+                        LegacyKeychain.remove("\(name).partner")
+                    }
+                }
+                if remaining.isEmpty {
+                    preferences.removeObject(forKey: source)
+                } else {
+                    legacy["partners"] = remaining
+                    if let data = try? JSONSerialization.data(withJSONObject: legacy) {
+                        preferences.set(data, forKey: source)
+                    }
+                    unmoved += remaining.count
+                }
+            }
+        }
+        return unmoved
     }
 
-    private func storeSecret(_ data: Data, as name: String) throws {
-        if mode == .practice { practiceSecrets[name] = data }
-        else { try Vault.put(data, as: name) }
-    }
-
-    private func readSecret(_ name: String) throws -> Data {
-        if mode != .practice { return try Vault.get(name) }
-        guard let value = practiceSecrets[name] else { throw ExchangeError.missingKey }
-        return value
-    }
-
-    private func dropSecret(_ name: String) {
-        if mode == .practice { practiceSecrets[name] = nil }
-        else { Vault.remove(name) }
-    }
-
-    private func exchangeKey(_ name: String) throws -> ExchangeKey {
-        try ExchangeKey(rawRepresentation: readSecret(name))
-    }
+    // MARK: Developer Mode and local tests
 
     func setDeveloperMode(_ enabled: Bool) {
         guard mode == .regular, localTest?.busy != true else { return }
@@ -285,7 +310,6 @@ final class Setup {
     func startTest(_ mode: Mode) throws {
         guard developerModeEnabled else { throw AppIssue.developerModeDisabled }
         guard mode != .regular, localTest == nil, !busy else { throw ExchangeError.unexpected }
-        // The partner side loads first so it can take over Test PINs from an older combined archive.
         let partner = Setup(mode: mode, side: .partner, preferences: preferences, keyboard: keyboard)
         let test = Setup(mode: mode, side: .setup, preferences: preferences, keyboard: keyboard)
         partner.counterpart = test
@@ -297,6 +321,8 @@ final class Setup {
         selectingTest = false
     }
 
+    // MARK: Navigation
+
     /// Opens an attachment from Finder in the window for the side that handles it.
     func openFromSystem(_ url: URL) throws {
         let packet = try Attachments.read(url)
@@ -305,22 +331,18 @@ final class Setup {
     }
 
     /// Attachments the partner opens; the rest are opened by the setup side.
-    private static let partnerKinds: Set<Kind> = [.invitation, .pin, .enrollmentRequest]
+    private static let partnerKinds: Set<Kind> = [.invitation, .recoveryRequest]
 
     func go(_ page: Page) {
         self.page = page
-        awaitingPIN = false
-        providingRecovery = false
         notice = ""
         share = nil
         fileHovered = false
         displayedPIN = nil
         displayedID = nil
-        if page != .enrollment {
-            account = ""
-            password = ""
-        }
-        if page == .held { backfillHeldDates() }
+        repliedPIN = nil
+        account = ""
+        password = ""
     }
 
     func beginHost() {
@@ -337,24 +359,37 @@ final class Setup {
         }
     }
 
-    func createHost() throws {
-        let label = device.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard saved.host == nil else { throw ExchangeError.unexpected }
-        guard !label.isEmpty, label.utf8.count <= 120 else {
-            notice = "Enter a name for the device."
-            return
+    /// Orders every page of both roles, so a change of page can slide forward or back.
+    var flowPosition: Int {
+        switch page {
+        case .home: return 0
+        case .host:
+            guard let host = saved.host else { return 10 + prep.rawValue }
+            switch host.step {
+            case .invitation: return 20
+            case .pinReady, .verifyPIN: return 30 + entry.rawValue
+            case .resendRecovery: return host.packet == nil ? 40 : 41
+            case .fillRecovery, .confirmRecovery: return 42
+            case .complete: return 50
+            }
+        case .reply: return share == nil ? 60 : 61
+        case .recovery: return share == nil ? 70 : 71
+        case .held: return 90
         }
-
-        let id = UUID()
-        let key = ExchangeKey()
-        let expires = Date.now.addingTimeInterval(48 * 60 * 60)
-        let invite = Invitation(publicKey: key.publicKey.rawRepresentation, expires: expires, device: label)
-        let packet = try Packet.invitation(session: id, payload: invite)
-        try storeSecret(key.rawRepresentation, as: keyName(id, "host"))
-        saved.host = HostSetup(id: id, device: label, expires: expires, deviceKind: deviceKind, packet: packet)
-        try persist()
-        try prepare(packet, "Invitation")
     }
+
+    @ObservationIgnored private var shownPosition: Int?
+    @ObservationIgnored private var movingForward = true
+
+    /// Whether the page now shown follows the previous one. Read while drawing, so the
+    /// incoming page knows which side to slide in from.
+    func isMovingForward(to position: Int) -> Bool {
+        if let shown = shownPosition, shown != position { movingForward = position > shown }
+        shownPosition = position
+        return movingForward
+    }
+
+    // MARK: Opening attachments
 
     func open(_ url: URL) throws {
         try open(Attachments.read(url))
@@ -377,193 +412,117 @@ final class Setup {
                 return
             }
             let invite = try packet.invitation()
+            go(.reply)
             invitation = (packet.session, invite)
-            go(.join)
-        case .join, .receipt, .enrollmentReply:
+            recoveryRequest = nil
+            if let recovery = invite.recovery, recovery.expires > .now { prefillSample() }
+        case .recoveryRequest:
+            try receiveRecoveryRequest(packet)
+        case .reply, .recoveryReply:
             try receiveHost(packet)
-        case .pin:
-            try receivePartner(packet)
-        case .enrollmentRequest:
-            try receiveEnrollmentRequest(packet)
-        case .localPIN, .enrollmentPassword:
+        case .recoveryPassword:
             throw ExchangeError.unexpected
         }
     }
 
-    var joiningName: String { invitation?.1.device ?? "your partner’s device" }
+    /// Tests prefill a sample so nothing real is typed; the fields still work as in real use.
+    private func prefillSample() {
+        guard isLocal else { return }
+        account = "test@lockit.invalid"
+        password = "LockIt-Sample-29"
+    }
 
-    func join() throws {
-        guard let (id, invite) = invitation else { throw AppIssue.missing }
-        _ = try Packet.invitation(session: id, payload: invite).invitation()
-        let name = keyName(id, "partner")
-        let key: ExchangeKey
-        if saved.partners.contains(where: { $0.id == id }) {
-            key = try exchangeKey(name)
-        } else {
-            key = ExchangeKey()
-            try storeSecret(key.rawRepresentation, as: name)
-            saved.partners.append(PartnerSetup(id: id, invite: invite))
-            try persist()
+    // MARK: Setup side
+
+    func createHost() throws {
+        let label = device.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard saved.host == nil else { throw ExchangeError.unexpected }
+        guard !label.isEmpty, label.utf8.count <= 120 else {
+            notice = "Enter a name for the device."
+            return
         }
-        let response = try Packet.seal(PublicKey(bytes: key.publicKey.rawRepresentation), as: .join,
-                                       session: id, to: invite.publicKey)
-        try prepare(response, "Accept invitation")
+        let id = UUID()
+        let key = ExchangeKey()
+        let expires = Date.now.addingTimeInterval(Self.invitationLifetime)
+        var recovery: RecoveryRequest?
+        if wantsRecovery {
+            let oneTime = ExchangeKey()
+            recovery = RecoveryRequest(publicKey: oneTime.publicKey.rawRepresentation,
+                                       expires: .now.addingTimeInterval(Self.recoveryLifetime))
+            recoveryKey = oneTime
+        }
+        let invite = Invitation(publicKey: key.publicKey.rawRepresentation, expires: expires,
+                                device: label, recovery: recovery)
+        let packet = try Packet.invitation(session: id, payload: invite)
+        receivedRecovery = nil
+        saved.host = HostSetup(id: id, device: label, expires: expires, deviceKind: deviceKind,
+                               wantsRecovery: wantsRecovery, key: key.rawRepresentation, packet: packet,
+                               recoveryExpires: recovery?.expires)
+        try persist()
+        try prepare(packet, "Invitation")
+    }
+
+    private func hostKey(_ host: HostSetup) throws -> ExchangeKey {
+        guard let key = host.key else { throw ExchangeError.missingKey }
+        return try ExchangeKey(rawRepresentation: key)
+    }
+
+    /// Recovery details that match the current one-time key, or nil if they can't be used.
+    private func usableRecovery(_ details: RecoveryDetails, session: UUID) -> RecoveryDetails? {
+        guard let recoveryKey, details.publicKey == recoveryKey.publicKey.rawRepresentation,
+              details.password.kind == .recoveryPassword, details.password.session == session,
+              RecoveryDetails.validAccount(details.account) else { return nil }
+        return details
     }
 
     private func receiveHost(_ packet: Packet) throws {
         guard var host = saved.host, host.id == packet.session else { throw ExchangeError.wrongSession }
         guard host.step != .complete else { throw ExchangeError.alreadyHandled }
-        if host.step == .invitation && host.expires <= .now { throw ExchangeError.expired }
-        go(.host)
+        let key = try hostKey(host)
         switch (host.step, packet.kind) {
-        case (.invitation, .join):
-            let key = try exchangeKey(keyName(host.id, "host"))
-            let partner = try packet.open(PublicKey.self, as: .join, session: host.id, with: key)
-            let pin = try PIN()
-            let outgoing = try Packet.seal(pin, as: .pin, session: host.id, to: partner.bytes)
-            host.localPIN = try Packet.seal(pin, as: .localPIN, session: host.id, to: key.publicKey.rawRepresentation)
-            host.partnerKey = partner.bytes
-            host.packet = outgoing
-            host.step = .awaitingReceipt
+        case (.invitation, .reply):
+            guard host.expires > .now else { throw ExchangeError.expired }
+            let reply = try packet.open(PartnerReply.self, as: .reply, session: host.id, with: key)
+            guard reply.pin.isValid else { throw ExchangeError.invalid }
+            _ = try ExchangeKey.PublicKey(rawRepresentation: reply.partnerKey)
+            if let details = reply.recovery, host.wantsRecovery {
+                receivedRecovery = usableRecovery(details, session: host.id)
+            }
+            host.pin = reply.pin.digits
+            host.partnerKey = reply.partnerKey
+            host.recoverySent = reply.recovery != nil
+            host.packet = nil
+            host.step = .pinReady
             saved.host = host
             try persist()
-            try prepare(outgoing, "Encrypted PIN")
-        case (.awaitingReceipt, .receipt):
-            let key = try exchangeKey(keyName(host.id, "host"))
-            let receipt = try packet.open(Receipt.self, as: .receipt, session: host.id, with: key)
-            guard let stored = host.localPIN else { throw AppIssue.missing }
-            let pin = try stored.open(PIN.self, as: .localPIN, session: host.id, with: key)
-            guard pin.isValid, receipt.challenge == pin.challenge else { throw ExchangeError.invalid }
-            host.step = .pinReady
+            entry = .connect
+            go(.host)
+        case (_, .reply):
+            go(.host)
+            throw ExchangeError.alreadyHandled
+        case (.resendRecovery, .recoveryReply), (.fillRecovery, .recoveryReply):
+            guard let partnerKey = host.partnerKey else { throw ExchangeError.unexpected }
+            let details = try packet.open(RecoveryDetails.self, as: .recoveryReply, session: host.id,
+                                          with: key, authenticatedBy: partnerKey)
+            guard recoveryActive() else { throw ExchangeError.expired }
+            guard let usable = usableRecovery(details, session: host.id) else { throw ExchangeError.invalid }
+            receivedRecovery = usable
+            recoveryAccountFilled = false
+            host.step = .fillRecovery
             host.packet = nil
             saved.host = host
             try persist()
-        case (.awaitingEnrollmentReply, .enrollmentReply):
-            guard let expiry = host.enrollmentExpires, expiry > .now else { throw ExchangeError.expired }
-            guard let partnerKey = host.partnerKey else { throw ExchangeError.unexpected }
-            let key = try exchangeKey(keyName(host.id, "host"))
-            let reply = try packet.open(EnrollmentReply.self, as: .enrollmentReply, session: host.id,
-                                        with: key, authenticatedBy: partnerKey)
-            guard let enrollmentKey else { throw ExchangeError.expired }
-            guard reply.publicKey == enrollmentKey.publicKey.rawRepresentation,
-                  reply.encryptedPassword.kind == .enrollmentPassword,
-                  reply.encryptedPassword.session == host.id,
-                  EnrollmentReply.validAccount(reply.account) else { throw ExchangeError.invalid }
-            receivedEnrollment = reply
-        case (.offerEnrollment, .join) where host.partnerKey == nil:
-            let key = try exchangeKey(keyName(host.id, "host"))
-            let partner = try packet.open(PublicKey.self, as: .join, session: host.id, with: key)
-            _ = try ExchangeKey.PublicKey(rawRepresentation: partner.bytes)
-            host.partnerKey = partner.bytes
-            saved.host = host
-            try persist()
+            go(.host)
         default:
+            go(.host)
             throw ExchangeError.unexpected
         }
     }
 
-    private func receivePartner(_ packet: Packet) throws {
-        guard let index = saved.partners.firstIndex(where: { $0.id == packet.session }) else {
-            throw ExchangeError.wrongSession
-        }
-        let partner = saved.partners[index]
-        let key = try exchangeKey(keyName(partner.id, "partner"))
-        let pin = try packet.open(PIN.self, as: .pin, session: partner.id, with: key)
-        guard pin.isValid else { throw ExchangeError.invalid }
-        go(.received)
-        receivedDevice = partner.invite.device
-        if let receipt = partner.receipt {
-            try prepare(receipt, "PIN receipt")
-            notice = "This PIN was already saved. Its receipt is ready to share again."
-            return
-        }
-        let receipt = try Packet.seal(Receipt(challenge: pin.challenge), as: .receipt,
-                                      session: partner.id, to: partner.invite.publicKey)
-        try storeSecret(Data(pin.digits.utf8), as: keyName(partner.id, "held"))
-        saved.partners[index].receipt = receipt
-        saved.partners[index].addedAt = .now
-        try persist()
-        try prepare(receipt, "PIN receipt")
-    }
-
-    /// Prepares a held PIN's receipt again, for a partner who still needs it.
-    func shareReceipt(_ partner: PartnerSetup) throws {
-        guard let receipt = partner.receipt else { throw AppIssue.missing }
-        go(.received)
-        receivedDevice = partner.invite.device
-        try prepare(receipt, "PIN receipt")
-    }
-
-    /// Orders every page of both roles, so a change of page can slide forward or back.
-    var flowPosition: Int {
-        switch page {
-        case .home: return 0
-        case .host:
-            guard let host = saved.host else { return 10 + prep.rawValue }
-            switch host.step {
-            case .invitation: return 20
-            case .awaitingReceipt: return 21
-            case .pinReady, .verifyPIN: return 30 + entry.rawValue
-            case .offerEnrollment: return 40
-            case .awaitingEnrollmentReply: return receivedEnrollment == nil ? 41 : 42
-            case .confirmEnrollment: return 43
-            case .complete: return 50
-            }
-        case .join: return awaitingPIN ? 61 : 60
-        case .received: return providingRecovery ? 71 : 70
-        case .enrollment: return 80
-        case .held: return 90
-        }
-    }
-
-    @ObservationIgnored private var shownPosition: Int?
-    @ObservationIgnored private var movingForward = true
-
-    /// Whether the page now shown follows the previous one. Read while drawing, so the
-    /// incoming page knows which side to slide in from.
-    func isMovingForward(to position: Int) -> Bool {
-        if let shown = shownPosition, shown != position { movingForward = position > shown }
-        shownPosition = position
-        return movingForward
-    }
-
-    private func backfillHeldDates() {
-        guard mode != .practice else { return }
-        var changed = false
-        for index in saved.partners.indices {
-            let partner = saved.partners[index]
-            guard partner.receipt != nil, partner.addedAt == nil,
-                  let date = Vault.creationDate(keyName(partner.id, "held")) else { continue }
-            saved.partners[index].addedAt = date
-            changed = true
-        }
-        if changed { try? persist() }
-    }
-
-    func showPIN(_ partner: PartnerSetup) throws {
-        if displayedID == partner.id { displayedID = nil; displayedPIN = nil; return }
-        displayedPIN = String(decoding: try readSecret(keyName(partner.id, "held")), as: UTF8.self)
-        displayedID = partner.id
-    }
-
-    func removeHeld(_ partner: PartnerSetup) throws {
-        dropSecret(keyName(partner.id, "held"))
-        dropSecret(keyName(partner.id, "partner"))
-        saved.partners.removeAll { $0.id == partner.id }
-        displayedPIN = nil
-        displayedID = nil
-        try persist()
-    }
-
+    /// Shows the step's attachment again after leaving the page.
     func resumeSharing() throws {
         guard let host = saved.host, let packet = host.packet else { throw AppIssue.missing }
-        let label: String = switch packet.kind {
-        case .invitation: "Invitation"
-        case .pin: "Encrypted PIN"
-        case .enrollmentRequest: "Recovery setup request"
-        default: throw ExchangeError.unexpected
-        }
-        try prepare(packet, label)
+        try prepare(packet, packet.kind == .invitation ? "Invitation" : "Recovery request (resent)")
     }
 
     private func prepare(_ packet: Packet, _ label: String) throws {
@@ -610,21 +569,18 @@ final class Setup {
         }
     }
 
-    private func localPINDigits(_ host: HostSetup) throws -> String {
-        guard let local = host.localPIN else { throw ExchangeError.unexpected }
-        let key = try exchangeKey(keyName(host.id, "host"))
-        let pin = try local.open(PIN.self, as: .localPIN, session: host.id, with: key)
-        guard pin.isValid else { throw ExchangeError.invalid }
-        return pin.digits
+    private func pinDigits(_ host: HostSetup) throws -> String {
+        guard let pin = host.pin, PIN(digits: pin).isValid else { throw ExchangeError.unexpected }
+        return pin
     }
 
     /// Types the new PIN once, into the first new passcode prompt.
     func fillPIN() async throws {
         guard let host = saved.host, host.step == .pinReady || host.step == .verifyPIN else { throw ExchangeError.unexpected }
         try await withBusy {
-            try await typeOnDevice(localPINDigits(host))
+            try await typeOnDevice(pinDigits(host))
             pinFilled = true
-            notice = mode == .practice ? "PIN decoded and entry simulated." :
+            notice = mode == .practice ? "Entry simulated." :
                 "When asked to re-enter the passcode, choose Repeat PIN."
         }
     }
@@ -633,7 +589,7 @@ final class Setup {
     func repeatPIN() async throws {
         guard var host = saved.host, host.step == .pinReady || host.step == .verifyPIN else { throw ExchangeError.unexpected }
         try await withBusy {
-            try await typeOnDevice(localPINDigits(host))
+            try await typeOnDevice(pinDigits(host))
             if host.step != .verifyPIN {
                 host.step = .verifyPIN
                 saved.host = host
@@ -644,41 +600,51 @@ final class Setup {
         }
     }
 
+    /// The device accepted the PIN: drop this Mac's copy, then link recovery or finish.
     func verifyPIN() throws {
         guard var host = saved.host, host.step == .verifyPIN else { throw ExchangeError.unexpected }
-        host.localPIN = nil
-        if isLocal, host.partnerKey == nil, let key = try? exchangeKey(keyName(host.id, "partner")) {
-            host.partnerKey = key.publicKey.rawRepresentation
-        }
-        host.step = .offerEnrollment
-        saved.host = host
+        host.pin = nil
         pinFilled = false
         notice = ""
+        guard host.wantsRecovery else {
+            saved.host = host
+            return try finishSetup(recoveryLinked: false)
+        }
+        if receivedRecovery != nil, recoveryActive() {
+            host.step = .fillRecovery
+        } else {
+            host.step = .resendRecovery
+            host.recoveryGap = host.recoverySent ? recoveryLapse() : .notSent
+            host.packet = nil
+            receivedRecovery = nil
+        }
+        recoveryAccountFilled = false
+        saved.host = host
         try persist()
     }
 
-    func startEnrollment() throws {
-        guard var host = saved.host, host.partnerKey != nil,
-              [.offerEnrollment, .awaitingEnrollmentReply, .confirmEnrollment].contains(host.step) else {
-            throw ExchangeError.unexpected
+    /// Sends the invitation's recovery request again, with a fresh one-time key.
+    func resendRecoveryRequest() throws {
+        guard var host = saved.host, host.wantsRecovery, let partnerKey = host.partnerKey,
+              [.fillRecovery, .resendRecovery].contains(host.step) else { throw ExchangeError.unexpected }
+        let oneTime = ExchangeKey()
+        let expires = Date.now.addingTimeInterval(Self.recoveryLifetime)
+        let request = RecoveryRequest(publicKey: oneTime.publicKey.rawRepresentation, expires: expires)
+        let packet = try Packet.seal(request, as: .recoveryRequest, session: host.id, to: partnerKey,
+                                     authenticatedBy: hostKey(host))
+        if host.step == .fillRecovery {
+            host.recoveryGap = recoveryLapse()
         }
-        dropSecret(keyName(host.id, "enrollment")) // Builds 25 and earlier kept this key in Keychain.
-        enrollmentAccountFilled = false
-        receivedEnrollment = nil
-        go(.host)
-        let key = ExchangeKey()
-        let expires = Date.now.addingTimeInterval(Self.enrollmentLifetime)
-        let request = EnrollmentRequest(publicKey: key.publicKey.rawRepresentation, expires: expires)
-        let hostKey = try exchangeKey(keyName(host.id, "host"))
-        let packet = try Packet.seal(request, as: .enrollmentRequest, session: host.id, to: host.partnerKey!,
-                                     authenticatedBy: hostKey)
-        enrollmentKey = key
-        host.step = .awaitingEnrollmentReply
-        host.enrollmentExpires = expires
+        recoveryKey = oneTime
+        receivedRecovery = nil
+        recoveryAccountFilled = false
+        host.step = .resendRecovery
+        host.recoveryExpires = expires
         host.packet = packet
         saved.host = host
         try persist()
-        try prepare(packet, "Recovery setup request")
+        go(.host)
+        try prepare(packet, "Recovery request (resent)")
     }
 
     /// Selects and deletes the focused field's contents, since the device's own keyboard is hidden.
@@ -691,69 +657,33 @@ final class Setup {
         }
     }
 
-    private func receiveEnrollmentRequest(_ packet: Packet) throws {
-        guard let partner = saved.partners.first(where: { $0.id == packet.session }),
-              partner.receipt != nil else { throw ExchangeError.unexpected }
-        let key = try exchangeKey(keyName(partner.id, "partner"))
-        let request = try packet.open(EnrollmentRequest.self, as: .enrollmentRequest, session: partner.id,
-                                      with: key, authenticatedBy: partner.invite.publicKey)
-        guard request.expires > .now else { throw ExchangeError.expired }
-        _ = try ExchangeKey.PublicKey(rawRepresentation: request.publicKey)
-        enrollmentRequest = (partner.id, request)
-        go(.enrollment)
-        // Tests prefill a sample so nothing real is typed; the fields still work as in real use.
-        account = isLocal ? "test@lockit.invalid" : ""
-        password = isLocal ? "LockIt-Sample-27" : ""
-    }
-
-    func makeEnrollmentReply() throws {
-        guard let (id, request) = enrollmentRequest,
-              let partner = saved.partners.first(where: { $0.id == id }) else { throw ExchangeError.unexpected }
-        guard request.expires > .now else { throw ExchangeError.expired }
-        let address = account.trimmingCharacters(in: .whitespacesAndNewlines)
-        let secret = password
-        guard EnrollmentReply.validAccount(address), EnrollmentReply.validPassword(secret) else {
-            notice = "Enter the Apple Account email or phone number and password."
-            return
-        }
-        defer { account = ""; password = "" }
-        let encrypted = try Packet.seal(secret, as: .enrollmentPassword, session: id, to: request.publicKey)
-        let reply = EnrollmentReply(publicKey: request.publicKey, account: address, encryptedPassword: encrypted)
-        let partnerKey = try exchangeKey(keyName(id, "partner"))
-        let packet = try Packet.seal(reply, as: .enrollmentReply, session: id, to: partner.invite.publicKey,
-                                     authenticatedBy: partnerKey)
-        try prepare(packet, "Encrypted recovery setup reply")
-    }
-
-    func enterEnrollmentAccount() async throws {
-        guard let host = saved.host, host.step == .awaitingEnrollmentReply,
-              let reply = receivedEnrollment else { throw ExchangeError.unexpected }
+    func fillRecoveryAccount() async throws {
+        guard let host = saved.host, host.step == .fillRecovery,
+              let details = receivedRecovery else { throw ExchangeError.unexpected }
         try await withBusy {
-            try await typeOnDevice(reply.account)
-            enrollmentAccountFilled = true
+            try await typeOnDevice(details.account)
+            recoveryAccountFilled = true
             notice = mode == .practice ? "Typing simulated." :
-                "Check the address, then tap the empty password field."
+                "Check the address, then tap Next on the device."
         }
     }
 
-    func enterEnrollmentPassword() async throws {
-        guard var host = saved.host, host.step == .awaitingEnrollmentReply,
-              let reply = receivedEnrollment else { throw ExchangeError.unexpected }
-        guard let expiry = host.enrollmentExpires, expiry > .now else { throw ExchangeError.expired }
+    func fillRecoveryPassword() async throws {
+        guard var host = saved.host, host.step == .fillRecovery,
+              let details = receivedRecovery else { throw ExchangeError.unexpected }
         try await withBusy {
-            guard let key = enrollmentKey else { throw ExchangeError.expired }
-            let secret = try reply.encryptedPassword.open(String.self, as: .enrollmentPassword, session: host.id, with: key)
-            guard EnrollmentReply.validPassword(secret) else { throw ExchangeError.invalid }
+            guard recoveryActive(), let key = recoveryKey else { throw ExchangeError.expired }
+            let secret = try details.password.open(String.self, as: .recoveryPassword, session: host.id, with: key)
+            guard RecoveryDetails.validPassword(secret) else { throw ExchangeError.invalid }
             try await typeOnDevice(secret)
-            host.step = .confirmEnrollment
-            host.packet = nil
-            host.enrollmentExpires = nil
-            receivedEnrollment = nil
-            enrollmentAccountFilled = false
+            host.step = .confirmRecovery
+            host.recoveryExpires = nil
             saved.host = host
+            receivedRecovery = nil
+            recoveryKey = nil
+            recoveryAccountFilled = false
             notice = ""
             try persist()
-            enrollmentKey = nil
         }
     }
 
@@ -763,36 +693,141 @@ final class Setup {
 
     private func finishSetup(recoveryLinked: Bool) throws {
         guard var host = saved.host,
-              [.offerEnrollment, .awaitingEnrollmentReply, .confirmEnrollment].contains(host.step) else {
+              [.verifyPIN, .fillRecovery, .confirmRecovery, .resendRecovery].contains(host.step) else {
             throw ExchangeError.unexpected
         }
-        guard !recoveryLinked || host.step == .confirmEnrollment else { throw ExchangeError.unexpected }
+        guard !recoveryLinked || host.step == .confirmRecovery else { throw ExchangeError.unexpected }
         host.recoveryLinked = recoveryLinked
         host.step = .complete
+        host.key = nil
+        host.pin = nil
         host.packet = nil
         host.partnerKey = nil
-        host.enrollmentExpires = nil
-        receivedEnrollment = nil
-        enrollmentKey = nil
+        host.recoveryExpires = nil
+        host.recoveryGap = nil
+        receivedRecovery = nil
+        recoveryKey = nil
         saved.host = host
         try persist()
-        dropSecret(keyName(host.id, "host"))
-        dropSecret(keyName(host.id, "enrollment"))
         keyboard.stop()
         go(.host)
     }
 
     func endHost() throws {
-        guard let host = saved.host else { return }
-        dropSecret(keyName(host.id, "host"))
-        dropSecret(keyName(host.id, "recovery"))
-        dropSecret(keyName(host.id, "enrollment"))
-        receivedEnrollment = nil
-        enrollmentKey = nil
+        guard saved.host != nil else { return }
+        receivedRecovery = nil
+        recoveryKey = nil
         pinFilled = false
         saved.host = nil
         try persist()
         keyboard.stop()
         go(.home)
+    }
+
+    // MARK: Partner side
+
+    /// Answers the invitation: creates and saves the PIN (or reuses the one already saved),
+    /// then seals it, with any recovery details, to the setup Mac.
+    func makeReply() throws {
+        guard let (id, invite) = invitation else { throw AppIssue.missing }
+        guard invite.expires > .now else { throw ExchangeError.expired }
+        let address = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = password
+        var details: RecoveryDetails?
+        // Once the recovery part has expired its fields are hidden, so anything left in them is ignored.
+        if let request = invite.recovery, request.expires > .now, !address.isEmpty || !secret.isEmpty {
+            guard RecoveryDetails.validAccount(address), RecoveryDetails.validPassword(secret) else {
+                notice = "Enter the Apple Account email or phone number and the password, or leave both blank to skip recovery."
+                return
+            }
+            let sealed = try Packet.seal(secret, as: .recoveryPassword, session: id, to: request.publicKey)
+            details = RecoveryDetails(publicKey: request.publicKey, account: address, password: sealed)
+        }
+        // The PIN is saved before anything is sealed, so a reply never carries a PIN this Mac doesn't hold.
+        var partner = saved.partners.first { $0.id == id }
+            ?? PartnerSetup(id: id, device: invite.device, pin: PIN().digits, addedAt: .now,
+                            key: ExchangeKey().rawRepresentation, setupKey: invite.publicKey,
+                            invitationExpires: invite.expires)
+        if partner.key == nil { partner.key = ExchangeKey().rawRepresentation }
+        if details != nil { partner.recoverySent = true }
+        saved.partners.removeAll { $0.id == id }
+        saved.partners.append(partner)
+        try persist()
+        let key = try ExchangeKey(rawRepresentation: partner.key!)
+        let reply = PartnerReply(pin: PIN(digits: partner.pin), partnerKey: key.publicKey.rawRepresentation,
+                                 recovery: details)
+        let packet = try Packet.seal(reply, as: .reply, session: id, to: invite.publicKey)
+        account = ""
+        password = ""
+        notice = ""
+        try prepare(packet, "Reply")
+        repliedPIN = partner.pin
+    }
+
+    /// Whether the setup Mac can still use this PIN's reply.
+    func canResendReply(_ partner: PartnerSetup) -> Bool {
+        guard partner.setupKey != nil, let expires = partner.invitationExpires else { return false }
+        return expires > .now
+    }
+
+    /// Prepares the same reply again from Held PINs, without recovery details.
+    func resendReply(_ partner: PartnerSetup) throws {
+        guard canResendReply(partner), let setupKey = partner.setupKey,
+              let expires = partner.invitationExpires else { throw AppIssue.missing }
+        go(.reply)
+        invitation = (partner.id, Invitation(publicKey: setupKey, expires: expires,
+                                             device: partner.device, recovery: nil))
+        recoveryRequest = nil
+        try makeReply()
+    }
+
+    private func receiveRecoveryRequest(_ packet: Packet) throws {
+        guard let partner = saved.partners.first(where: { $0.id == packet.session }),
+              let keyData = partner.key, let setupKey = partner.setupKey else { throw ExchangeError.wrongSession }
+        let request = try packet.open(RecoveryRequest.self, as: .recoveryRequest, session: partner.id,
+                                      with: ExchangeKey(rawRepresentation: keyData), authenticatedBy: setupKey)
+        try request.validate()
+        guard request.expires > .now else { throw ExchangeError.expired }
+        go(.recovery)
+        invitation = nil
+        recoveryRequest = (partner.id, request)
+        prefillSample()
+    }
+
+    func makeRecoveryReply() throws {
+        guard let (id, request) = recoveryRequest,
+              let index = saved.partners.firstIndex(where: { $0.id == id }),
+              let keyData = saved.partners[index].key,
+              let setupKey = saved.partners[index].setupKey else { throw ExchangeError.unexpected }
+        guard request.expires > .now else { throw ExchangeError.expired }
+        let address = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = password
+        guard RecoveryDetails.validAccount(address), RecoveryDetails.validPassword(secret) else {
+            notice = "Enter the Apple Account email or phone number and the password."
+            return
+        }
+        let sealed = try Packet.seal(secret, as: .recoveryPassword, session: id, to: request.publicKey)
+        let details = RecoveryDetails(publicKey: request.publicKey, account: address, password: sealed)
+        let packet = try Packet.seal(details, as: .recoveryReply, session: id, to: setupKey,
+                                     authenticatedBy: ExchangeKey(rawRepresentation: keyData))
+        saved.partners[index].recoverySent = true
+        try persist()
+        account = ""
+        password = ""
+        notice = ""
+        try prepare(packet, "Recovery reply")
+    }
+
+    func showPIN(_ partner: PartnerSetup) {
+        if displayedID == partner.id { displayedID = nil; displayedPIN = nil; return }
+        displayedPIN = partner.pin
+        displayedID = partner.id
+    }
+
+    func removeHeld(_ partner: PartnerSetup) throws {
+        saved.partners.removeAll { $0.id == partner.id }
+        displayedPIN = nil
+        displayedID = nil
+        try persist()
     }
 }

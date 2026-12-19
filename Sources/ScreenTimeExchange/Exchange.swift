@@ -1,15 +1,13 @@
 import CryptoKit
 import Foundation
-import Security
 
 public enum ExchangeError: LocalizedError {
-    case invalid, wrongSession, random, expired, missingKey, unexpected, alreadyHandled
+    case invalid, wrongSession, expired, missingKey, unexpected, alreadyHandled
 
     public var errorDescription: String? {
         switch self {
         case .invalid: "This attachment is invalid or was changed."
         case .wrongSession: "This attachment belongs to another setup."
-        case .random: "macOS could not generate a secure random value."
         case .expired: "This attachment expired. Ask for a new invitation or recovery request."
         case .missingKey: "This Mac does not have the key for this attachment."
         case .unexpected: "This attachment is for a different step."
@@ -20,9 +18,10 @@ public enum ExchangeError: LocalizedError {
 
 public typealias ExchangeKey = Curve25519.KeyAgreement.PrivateKey
 
+/// What an attachment carries. Partner → setup: `reply`, `recoveryReply`. Setup → partner:
+/// `invitation`, `recoveryRequest`. `recoveryPassword` only travels inside recovery details.
 public enum Kind: String, Codable, Sendable {
-    case invitation, join, pin, receipt, localPIN
-    case enrollmentRequest, enrollmentReply, enrollmentPassword
+    case invitation, reply, recoveryRequest, recoveryReply, recoveryPassword
 }
 
 public struct Packet: Codable, Sendable {
@@ -32,10 +31,11 @@ public struct Packet: Codable, Sendable {
     public let body: Data
     public let encapsulatedKey: Data?
 
+    public static let currentVersion = 2
     private static let cipher = HPKE.Ciphersuite.Curve25519_SHA256_ChachaPoly
 
     public static func invitation(session: UUID, payload: Invitation) throws -> Self {
-        Self(version: 1, session: session, kind: .invitation,
+        Self(version: currentVersion, session: session, kind: .invitation,
              body: try JSONEncoder().encode(payload), encapsulatedKey: nil)
     }
 
@@ -46,6 +46,7 @@ public struct Packet: Codable, Sendable {
         guard !invite.device.isEmpty, invite.device.utf8.count <= 120 else { throw ExchangeError.invalid }
         guard invite.expires > now else { throw ExchangeError.expired }
         _ = try ExchangeKey.PublicKey(rawRepresentation: invite.publicKey)
+        if let recovery = invite.recovery { try recovery.validate() }
         return invite
     }
 
@@ -54,7 +55,7 @@ public struct Packet: Codable, Sendable {
                                               authenticatedBy senderKey: ExchangeKey? = nil) throws -> Self {
         guard kind != .invitation else { throw ExchangeError.invalid }
         let recipient = try ExchangeKey.PublicKey(rawRepresentation: publicKey)
-        let info = context(version: 1, session: session, kind: kind)
+        let info = context(version: currentVersion, session: session, kind: kind)
         var sender: HPKE.Sender
         if let senderKey {
             sender = try HPKE.Sender(recipientKey: recipient, ciphersuite: cipher, info: info,
@@ -63,7 +64,7 @@ public struct Packet: Codable, Sendable {
             sender = try HPKE.Sender(recipientKey: recipient, ciphersuite: cipher, info: info)
         }
         let body = try sender.seal(JSONEncoder().encode(value))
-        return Self(version: 1, session: session, kind: kind, body: body,
+        return Self(version: currentVersion, session: session, kind: kind, body: body,
                     encapsulatedKey: sender.encapsulatedKey)
     }
 
@@ -92,7 +93,8 @@ public struct Packet: Codable, Sendable {
     }
 
     private func require(_ expectedKind: Kind, session expectedSession: UUID) throws {
-        guard version == 1 else { throw ExchangeError.invalid }
+        // Attachments from build 28 and earlier (version 1) used a different exchange.
+        guard version == Self.currentVersion else { throw ExchangeError.invalid }
         guard session == expectedSession else { throw ExchangeError.wrongSession }
         guard kind == expectedKind else { throw ExchangeError.unexpected }
     }
@@ -102,56 +104,25 @@ public struct Packet: Codable, Sendable {
     }
 }
 
+/// Sent in the clear. Its provenance comes from the conversation it arrives in.
 public struct Invitation: Codable, Sendable {
+    /// The setup Mac's key for this session.
     public let publicKey: Data
     public let expires: Date
     public let device: String
+    /// Present when the setup Mac asked for the partner's recovery details.
+    public let recovery: RecoveryRequest?
 
-    public init(publicKey: Data, expires: Date, device: String) {
+    public init(publicKey: Data, expires: Date, device: String, recovery: RecoveryRequest?) {
         self.publicKey = publicKey
         self.expires = expires
         self.device = device
+        self.recovery = recovery
     }
 }
 
-public struct PublicKey: Codable, Sendable {
-    public let bytes: Data
-
-    public init(bytes: Data) {
-        self.bytes = bytes
-    }
-}
-
-public struct PIN: Codable, Sendable {
-    public let digits: String
-    public let challenge: Data
-
-    public init() throws {
-        var generator = SystemRandomNumberGenerator()
-        digits = String(format: "%04d", Int.random(in: 0..<10_000, using: &generator))
-        var bytes = [UInt8](repeating: 0, count: 32)
-        let result = bytes.withUnsafeMutableBytes {
-            SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
-        }
-        guard result == errSecSuccess else { throw ExchangeError.random }
-        challenge = Data(bytes)
-    }
-
-    public var isValid: Bool {
-        digits.utf8.count == 4 && digits.utf8.allSatisfy { (48...57).contains($0) }
-            && challenge.count == 32
-    }
-}
-
-public struct Receipt: Codable, Sendable {
-    public let challenge: Data
-
-    public init(challenge: Data) {
-        self.challenge = challenge
-    }
-}
-
-public struct EnrollmentRequest: Codable, Sendable {
+/// A one-time key for the partner's recovery password, valid for a few minutes.
+public struct RecoveryRequest: Codable, Sendable {
     public let publicKey: Data
     public let expires: Date
 
@@ -159,17 +130,55 @@ public struct EnrollmentRequest: Codable, Sendable {
         self.publicKey = publicKey
         self.expires = expires
     }
+
+    public func validate() throws {
+        _ = try ExchangeKey.PublicKey(rawRepresentation: publicKey)
+    }
 }
 
-public struct EnrollmentReply: Codable, Sendable {
+public struct PIN: Codable, Sendable {
+    public let digits: String
+
+    /// A random four-digit PIN.
+    public init() {
+        var generator = SystemRandomNumberGenerator()
+        digits = String(format: "%04d", Int.random(in: 0..<10_000, using: &generator))
+    }
+
+    public init(digits: String) {
+        self.digits = digits
+    }
+
+    public var isValid: Bool {
+        digits.utf8.count == 4 && digits.utf8.allSatisfy { (48...57).contains($0) }
+    }
+}
+
+/// The partner's answer to an invitation: the PIN they now hold, their key, and optionally
+/// their recovery details. Sealed to the invitation's key.
+public struct PartnerReply: Codable, Sendable {
+    public let pin: PIN
+    public let partnerKey: Data
+    public let recovery: RecoveryDetails?
+
+    public init(pin: PIN, partnerKey: Data, recovery: RecoveryDetails?) {
+        self.pin = pin
+        self.partnerKey = partnerKey
+        self.recovery = recovery
+    }
+}
+
+/// The partner's recovery account. The password is sealed to the request's one-time key.
+public struct RecoveryDetails: Codable, Sendable {
+    /// The one-time key the password is sealed to, so it can be matched to its request.
     public let publicKey: Data
     public let account: String
-    public let encryptedPassword: Packet
+    public let password: Packet
 
-    public init(publicKey: Data, account: String, encryptedPassword: Packet) {
+    public init(publicKey: Data, account: String, password: Packet) {
         self.publicKey = publicKey
         self.account = account
-        self.encryptedPassword = encryptedPassword
+        self.password = password
     }
 
     public static func validAccount(_ account: String) -> Bool {
@@ -185,4 +194,3 @@ public struct EnrollmentReply: Codable, Sendable {
             && field.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
     }
 }
-

@@ -8,12 +8,11 @@ extension UTType {
 }
 
 enum AppIssue: LocalizedError {
-    case keychain(OSStatus), oversized, missing, developerModeDisabled, notAttachment
+    case oversized, missing, developerModeDisabled, notAttachment
     case wrongWindow(partner: Bool)
 
     var errorDescription: String? {
         switch self {
-        case .keychain(let status): "Keychain is unavailable (\(status)). Unlock it and try again."
         case .oversized: "This attachment is too large for a Screen Time setup."
         case .missing: "That setup is no longer available."
         case .developerModeDisabled: "Enable Developer Mode in the LockIt menu to test locally."
@@ -25,17 +24,14 @@ enum AppIssue: LocalizedError {
     }
 }
 
-enum Vault {
-    /// Items are stored under the bundle ID.
-    private static let service = "net.ponnekanti.lockit"
-    /// The name Keychain prompts show. macOS fixes it in each item’s access list when the item is created.
-    private static let label = "LockIt"
-    /// Builds 27 and earlier stored items under the pre-rename ID. They are copied to `service` the
-    /// first time they’re read, and the original is kept until its PIN is removed. Never drop this
-    /// fallback: held PINs that have never been read since still live only here.
-    private static let legacyService = "com.local.lockit"
+/// Builds 28 and earlier kept held PINs and keys in the login Keychain. Build 29 moves each held
+/// PIN into the settings archive on first launch (`Setup.migrateLegacyArchives`) and then deletes
+/// the items. Nothing new is written here.
+enum LegacyKeychain {
+    /// Build 23–28 items, then the pre-rename items from build 22 and earlier.
+    private static let services = ["net.ponnekanti.lockit", "com.local.lockit"]
 
-    private static func query(_ name: String, in service: String = service) -> [String: Any] {
+    private static func query(_ name: String, in service: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -43,43 +39,27 @@ enum Vault {
         ]
     }
 
-    static func put(_ data: Data, as name: String) throws {
-        let match = query(name)
-        let values = [kSecValueData as String: data]
-        let result = SecItemUpdate(match as CFDictionary, values as CFDictionary)
-        if result == errSecItemNotFound {
-            var item = match.merging(values) { _, new in new }
-            item[kSecAttrLabel as String] = label
-            let status = SecItemAdd(item as CFDictionary, nil)
-            guard status == errSecSuccess else { throw AppIssue.keychain(status) }
-        } else if result != errSecSuccess {
-            throw AppIssue.keychain(result)
+    enum Lookup { case found(Data), missing, unavailable }
+
+    /// The item's data. `unavailable` means it exists but couldn't be read, for example
+    /// because Keychain access was denied, so the caller should try again later.
+    static func read(_ name: String) -> Lookup {
+        var unavailable = false
+        for service in services {
+            var match = query(name, in: service)
+            match[kSecReturnData as String] = true
+            match[kSecMatchLimit as String] = kSecMatchLimitOne
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(match as CFDictionary, &item)
+            if status == errSecSuccess, let data = item as? Data { return .found(data) }
+            if status != errSecItemNotFound { unavailable = true }
         }
+        return unavailable ? .unavailable : .missing
     }
 
-    static func get(_ name: String) throws -> Data {
-        if let data = try read(name, in: service) { return data }
-        guard let data = try read(name, in: legacyService) else { throw ExchangeError.missingKey }
-        // Copy it under the new name so later reads don’t prompt for the old one. If the copy
-        // fails, the original still works.
-        try? put(data, as: name)
-        return data
-    }
-
-    private static func read(_ name: String, in service: String) throws -> Data? {
-        var match = query(name, in: service)
-        match[kSecReturnData as String] = true
-        match[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        let result = SecItemCopyMatching(match as CFDictionary, &item)
-        guard result != errSecItemNotFound else { return nil }
-        guard result == errSecSuccess, let data = item as? Data else { throw AppIssue.keychain(result) }
-        return data
-    }
-
-    /// When the item was first stored: the older copy’s date, if it was copied from the old name.
+    /// When the item was first stored, across both names.
     static func creationDate(_ name: String) -> Date? {
-        [legacyService, service].compactMap { service -> Date? in
+        services.compactMap { service -> Date? in
             var match = query(name, in: service)
             match[kSecReturnAttributes as String] = true
             match[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -90,10 +70,8 @@ enum Vault {
         }.min()
     }
 
-    /// Removes the item under both names.
     static func remove(_ name: String) {
-        SecItemDelete(query(name) as CFDictionary)
-        SecItemDelete(query(name, in: legacyService) as CFDictionary)
+        for service in services { SecItemDelete(query(name, in: service) as CFDictionary) }
     }
 }
 
