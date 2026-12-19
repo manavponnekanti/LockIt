@@ -861,13 +861,11 @@ extension PartnerWindow {
                 Button("Open Attachment…") { setup.importing = true }
             }
         } trailing: {
-            if setup.isLocal {
-                if setup.share == nil {
-                    Button("Back to Setup") { setup.go(.host) }
-                        .buttonStyle(.borderedProminent)
-                } else {
-                    shareButton
-                }
+            if setup.share != nil {
+                shareButton
+            } else if setup.isLocal {
+                Button("Back to Setup") { setup.go(.host) }
+                    .buttonStyle(.borderedProminent)
             }
         }
     }
@@ -894,6 +892,7 @@ extension PartnerWindow {
                 run { try setup.showPIN(partner) }
             }
             Menu {
+                Button("Share Receipt") { run { try setup.shareReceipt(partner) } }
                 Button("Remove PIN…", role: .destructive) { setup.removing = partner }
             } label: {
                 Image(systemName: "ellipsis.circle")

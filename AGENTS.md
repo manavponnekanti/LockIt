@@ -52,6 +52,9 @@ The [README](README.md) is the end-user guide. Keep build, release, and develope
   - The partner’s page warns that the setup side could easily cheat to see the password. It recommends a new iCloud account linked to nothing valuable, only doing this with someone they’d trust with the password, or skipping recovery. It also shows the request’s expiry.
   - The keep/skip route and the recovery offer note that without a recovery account the lock can be bypassed with the device’s own iCloud account.
   - App-specific passwords were considered and rejected. Apple accepts them only in third-party apps for iCloud mail, contacts and calendars, not on its own recovery screen.
+- **27:**
+  - Fixed: after a partner opened an encrypted PIN, Held PINs showed “Share its receipt” but drew the Share button only in local tests, so real partners couldn’t send the receipt. The button now shows whenever a receipt is prepared.
+  - Each held PIN’s ⋯ menu has **Share Receipt** (`Setup.shareReceipt`), which resends the stored receipt without reopening the PIN attachment.
 
 ## Source map
 

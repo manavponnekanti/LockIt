@@ -38,7 +38,7 @@ Choose **Set Up an iPhone or iPad** and follow the pages. Each one shows exactly
 ## Hold a PIN for someone
 
 1. Open the invitation they send you and choose **Accept Invitation**. Share the reply.
-2. When the encrypted PIN arrives, open it. LockIt saves it and creates a receipt. Share that back.
+2. When the encrypted PIN arrives, open it. LockIt saves it and creates a receipt. Choose **Share…** to send that back. To send it again later, open **Held PINs**, click the ⋯ button beside the PIN, and choose **Share Receipt**.
 3. To look up a PIN later, open **Held PINs** and choose **Reveal**.
 
 Only accept invitations from someone you know, sent in a conversation you trust.

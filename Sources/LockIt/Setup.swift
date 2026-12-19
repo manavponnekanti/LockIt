@@ -408,6 +408,14 @@ final class Setup {
             "PIN saved in Keychain. Share its receipt so your partner can apply it."
     }
 
+    /// Prepares a held PIN's receipt again, for a partner who still needs it.
+    func shareReceipt(_ partner: PartnerSetup) throws {
+        guard let receipt = partner.receipt else { throw AppIssue.missing }
+        try prepare(receipt, "PIN receipt")
+        notice = isLocal ? "Return this receipt to the setup side." :
+            "Share this receipt with your partner so they can apply the PIN."
+    }
+
     private func backfillHeldDates() {
         guard mode != .practice else { return }
         var changed = false
